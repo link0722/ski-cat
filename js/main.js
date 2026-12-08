@@ -67,7 +67,23 @@ function registerSW() {
   // 本地开发（localhost）不注册，避免缓存旧代码影响调试
   const isLocal = ['localhost', '127.0.0.1'].includes(location.hostname);
   if ('serviceWorker' in navigator && location.protocol !== 'file:' && !isLocal) {
-    navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('离线缓存注册失败', e));
+    // 已经有旧版本在控制页面时，新版本接管后自动刷新一次，玩家不用手动关掉重开
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloaded = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloaded) return;
+      reloaded = true;
+      location.reload();
+    });
+    navigator.serviceWorker
+      .register('./sw.js')
+      .then((reg) => {
+        // 从后台切回游戏时也检查一下有没有新版本（主屏幕应用经常一直挂在后台）
+        document.addEventListener('visibilitychange', () => {
+          if (!document.hidden) reg.update().catch(() => {});
+        });
+      })
+      .catch((e) => console.warn('离线缓存注册失败', e));
   }
 }
 
