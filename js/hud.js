@@ -70,7 +70,7 @@ export const hud = {
    */
   setPhase(phase) {
     this.el.dataset.phase = phase;
-    if (phase === 'aim') this.hint('按住猫咪向下拉，松手发射！', 'pull');
+    if (phase === 'aim') this.hint('按住角色向下拉，松手发射！', 'pull');
     else if (phase === 'slide') this.hint('按住屏幕左右拖动控制方向', 'swipe');
     else this.hint(null);
     if (phase !== 'slide') this.joy(false);

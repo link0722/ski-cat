@@ -1134,7 +1134,7 @@ export function createSnowball() {
 
 /**
  * 创建弹弓的两根桩，外观随弹弓升级等级变化（见 config.SLING_TIERS）：
- *   木头 → 绑绳 → 铁箍（加石头底座）→ 竞速（红白条纹）→ 黄金（发光宝珠）→ 彩虹传说（旋转宝石）
+ *   木头 → 绑绳 → 铁箍（加石头底座）→ 黄金（发光宝珠）→ 钻石（旋转水晶）→ 彩虹传说（旋转宝石）
  * @param {number} span 两根桩之间的距离
  * @param {object} tier 外观分级配置；不传则是最初的木桩
  */
@@ -1151,16 +1151,16 @@ export function createSlingPosts(span, tier = { min: 0, post: 0xe0a050, cap: 0xb
     g.add(mk(new THREE.CylinderGeometry(0.11 * thick, 0.13 * thick, 1.3, 8), postMat, [x, 0.65, 0]));
     // 加固箍：两道（竞速款是多道红白条纹）
     if (tier.band != null) {
-      const rings = tier.min >= 6 && tier.min < 8 ? [0.3, 0.55, 0.8, 1.05] : [0.4, 0.95];
+      const rings = tier.min >= 6 ? [0.3, 0.55, 0.8, 1.05] : [0.4, 0.95];
       rings.forEach((y) => g.add(mk(new THREE.CylinderGeometry(0.135 * thick, 0.135 * thick, 0.09, 8), flatMat(tier.band), [x, y, 0])));
     }
-    // 桩顶：普通款是圆帽，黄金及以上是发光宝珠/宝石
-    if (tier.min >= 10) {
+    // 桩顶：普通款是圆帽，黄金是发光宝珠，钻石及以上是旋转的水晶/宝石
+    if (tier.min >= 8) {
       const gem = mk(new THREE.OctahedronGeometry(0.22, 0), capMat, [x, 1.5, 0]);
       gem.name = 'slingGem'; // game.js 会让它旋转
       g.add(gem);
       g.add(mk(new THREE.CylinderGeometry(0.17, 0.17, 0.08, 8), flatMat(tier.band), [x, 1.32, 0]));
-    } else if (tier.min >= 8) {
+    } else if (tier.min >= 6) {
       g.add(mk(new THREE.SphereGeometry(0.19, 10, 8), capMat, [x, 1.42, 0]));
       g.add(mk(new THREE.CylinderGeometry(0.17, 0.17, 0.08, 8), flatMat(tier.band), [x, 1.3, 0]));
     } else {

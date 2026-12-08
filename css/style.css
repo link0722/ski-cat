@@ -251,6 +251,8 @@ button { font: inherit; color: inherit; border: none; background: none; cursor: 
   opacity: 0; transition: opacity .3s;
 }
 .hint.show { opacity: 1; }
+/* 滑行阶段提示文字抬高，避免压住左下角的速度表 */
+#hud[data-phase="slide"] .hint { bottom: calc(var(--safe-b) + 150px); }
 .hint .hand { font-size: 46px; display: inline-block; text-shadow: none; }
 .hint[data-anim="pull"] .hand { animation: pullHand 1.4s ease-in-out infinite; }
 .hint[data-anim="swipe"] .hand { animation: swipeHand 1.4s ease-in-out infinite; }

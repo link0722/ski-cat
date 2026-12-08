@@ -213,8 +213,8 @@ export const SLING_TIERS = [
   { min: 0, name: '木头弹弓', post: 0xe0a050, cap: 0xbf7f30, band: null, rope: 0xc8a26a, glow: false },
   { min: 2, name: '绑绳弹弓', post: 0xd09048, cap: 0xa86a28, band: 0xf5e1b8, rope: 0xe8d8b0, glow: false },
   { min: 4, name: '铁箍弹弓', post: 0x8d6e63, cap: 0x607d8b, band: 0x90a4ae, rope: 0x37474f, glow: false },
-  { min: 6, name: '竞速弹弓', post: 0xe53935, cap: 0xeceff1, band: 0xffffff, rope: 0x212121, glow: false },
-  { min: 8, name: '黄金弹弓', post: 0xffc107, cap: 0xfff176, band: 0xff8f00, rope: 0xff7043, glow: true },
+  { min: 6, name: '黄金弹弓', post: 0xffc107, cap: 0xfff176, band: 0xff8f00, rope: 0xff7043, glow: true },
+  { min: 8, name: '钻石弹弓', post: 0x4dd0e1, cap: 0xe0f7fa, band: 0xffffff, rope: 0x80deea, glow: true },
   { min: 10, name: '彩虹传说', post: 0x7c4dff, cap: 0xffd740, band: 0x18ffff, rope: 0xff4081, glow: true },
 ];
 

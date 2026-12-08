@@ -187,8 +187,9 @@ export class Game {
       this.thumbScene.add(sun);
       // 从角色正前方偏右上方拍（角色前方是 -z）
       this.thumbCam = new THREE.PerspectiveCamera(30, 1, 0.1, 20);
-      this.thumbCam.position.set(1.15, 1.35, -3.0);
-      this.thumbCam.lookAt(0, 0.78, 0);
+      // 拍上半身（头 + 围巾），小格子里也能看清脸
+      this.thumbCam.position.set(0.7, 1.3, -2.1);
+      this.thumbCam.lookAt(0, 1.0, 0);
     }
     const cs = CAT_SKINS.find((s) => s.id === id) || CAT_SKINS[0];
     const model = createCat(cs, SKI_SKINS[0]);
@@ -248,6 +249,7 @@ export class Game {
     this.previewSpin = false;
     hud.show(true);
     hud.setPhase('aim');
+    hud.update(this.run, SLING.startS); // 清掉上一局留下的距离、金币、进度数字
     this.refreshItems();
   }
 
