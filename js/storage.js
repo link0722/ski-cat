@@ -19,6 +19,10 @@ function defaultSave() {
     unlocked: 1, // 已解锁的最大关卡号
     current: 1, // 当前选中的关卡
     sound: true, // 音效开关
+    infinite: false, // 是否已用口令开启“无限金币”
+    redeemed: [], // 已经兑换过的口令
+    daily: { date: '', tasks: [] }, // 每日任务：日期 + 当天的 3 个任务进度
+    signin: { last: '', count: 0 }, // 每日签到：上次签到日期 + 累计签到天数（7 天一轮）
   };
 }
 
@@ -35,6 +39,9 @@ function migrate(raw) {
   s.owned = { ...d.owned, ...(raw.owned || {}) };
   s.equipped = { ...d.equipped, ...(raw.equipped || {}) };
   s.stars = { ...(raw.stars || {}) };
+  s.daily = { ...d.daily, ...(raw.daily || {}) };
+  s.signin = { ...d.signin, ...(raw.signin || {}) };
+  s.redeemed = Array.isArray(raw.redeemed) ? raw.redeemed : [];
   // 数值兜底，防止出现 NaN
   UPGRADE_KEYS.forEach((k) => (s.upgrades[k] = Math.max(0, s.upgrades[k] | 0)));
   ITEM_KEYS.forEach((k) => (s.items[k] = Math.max(0, s.items[k] | 0)));
@@ -71,6 +78,50 @@ export function resetSave() {
   Object.keys(save).forEach((k) => delete save[k]);
   Object.assign(save, d);
   persist();
+}
+
+// -------------------------------------------------------------
+// 金币读写统一走下面几个函数，这样“无限金币”只需要在这里处理
+// -------------------------------------------------------------
+
+/**
+ * 是否买得起
+ * @param {number} price 价格
+ */
+export function canAfford(price) {
+  return save.infinite || save.coins >= price;
+}
+
+/**
+ * 花钱：买得起就扣钱并返回 true，否则返回 false（无限金币时不扣）
+ * @param {number} price 价格
+ */
+export function spend(price) {
+  if (!canAfford(price)) return false;
+  if (!save.infinite) save.coins -= price;
+  return true;
+}
+
+/**
+ * 加金币
+ * @param {number} n 数量
+ */
+export function addCoins(n) {
+  save.coins += Math.max(0, Math.round(n));
+}
+
+/** 界面上显示的金币文字（无限金币显示 ∞） */
+export function coinText() {
+  return save.infinite ? '∞' : String(save.coins);
+}
+
+/**
+ * 发放奖励：{ coins, items: { rocket: 1, ... } }
+ * @param {{coins?:number, items?:object}} r 奖励
+ */
+export function grantReward(r) {
+  if (r.coins) addCoins(r.coins);
+  for (const [k, n] of Object.entries(r.items || {})) save.items[k] = (save.items[k] || 0) + n;
 }
 
 /** 统计累计获得的星星总数 */

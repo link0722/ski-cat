@@ -102,6 +102,17 @@ function zonesAt(level, s, d) {
 }
 
 /**
+ * 前方是否快到跳台或冰谷：这一带不允许“冲坡顶腾空”，
+ * 否则高速时会直接飞过跳台、掉进冰谷，跳台就失去作用了
+ * @param {object} run 本局状态
+ */
+function nearJump(run) {
+  if (run.level.ramps.some((r) => r.s + r.len > run.s - 2 && r.s < run.s + 60)) return true;
+  for (let k = 5; k <= 60; k += 5) if (run.track.isGap(run.s + k)) return true;
+  return false;
+}
+
+/**
  * 推进一步物理
  * @param {object} run 本局状态
  * @param {{steer:number}} input steer: -1(左) ~ 1(右)
@@ -191,12 +202,24 @@ export function stepRun(run, input, dt, ev) {
       run.h = 0;
       run.airborne = false;
       if (tr.isGap(run.s)) return startFall(run, ev);
-      ev.push({ type: 'land', v: run.vy });
+      // 落地冲击 = 竖直速度相对路面的分量（用于决定震屏和扬雪的强弱）
+      const impact = Math.abs(run.vy + slope * run.v * Math.cos(run.m));
+      ev.push({ type: 'land', v: impact });
       run.vy = 0;
     }
   } else if (tr.isGap(run.s)) {
     // 在地面上滑进了冰谷
     return startFall(run, ev);
+  } else {
+    // 冲过坡顶：路面向下弯得比抛物线还快时，猫会自然离地腾空
+    //   离地条件：向心加速度 v²·κ 超过重力
+    const vf = run.v * Math.cos(run.m);
+    if (vf > PHYS.crestMinV && vf * vf * tr.curvAt(run.s) > PHYS.crestK * G && tr.canHop(run.s) && !nearJump(run)) {
+      run.airborne = true;
+      run.vy = -slope * vf; // 离地瞬间的竖直速度 = 沿原坡面方向的速度
+      run.h = 0.001;
+      ev.push({ type: 'hop' });
+    }
   }
 
   // ---------- 跳台 ----------
@@ -207,7 +230,7 @@ export function stepRun(run, input, dt, ev) {
       if (prevS < rEnd && run.s >= rEnd && Math.abs(run.d - r.d) <= r.w / 2 + 0.3) {
         run.rampsUsed.add(i);
         run.airborne = true;
-        run.vy = run.v * PHYS.rampVyScale + PHYS.rampVyBase;
+        run.vy = Math.min(PHYS.rampVyMax, run.v * PHYS.rampVyScale + PHYS.rampVyBase);
         run.h = PHYS.rampHeight; // 从跳台顶端起飞
         ev.push({ type: 'jump' });
       }

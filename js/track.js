@@ -5,11 +5,12 @@
 // 每局开始时调用 sync() 把物理状态同步到画面上。
 // =============================================================
 import * as THREE from '../vendor/three.module.min.js';
-import { SLING, PHYS } from './config.js';
+import { SLING, PHYS, slingTier } from './config.js';
+import { save } from './storage.js';
 import { obstacleD } from './physics.js';
 import {
   flatMat, InstancedSet, treeParts, rockParts, mountainParts, coinParts, createFish, createSnowman,
-  createSnowball, createSlingPosts, createFinishGate, boostTexture,
+  createSnowball, createSlingPosts, createFinishGate, boostTexture, moundParts, createFlag,
 } from './models.js';
 
 /** 跳台最高点的高度（物理起跳也从这个高度开始） */
@@ -32,7 +33,8 @@ export class World {
     this.level = level;
     this.track = track;
     this.root = new THREE.Group();
-    this.night = level.chapter.night;
+    this.night = !!level.chapter.night;
+    this.theme = level.chapter; // 章节主题（树、石头、远山的配色）
     this._v = new THREE.Vector3();
     this._m = new THREE.Matrix4();
     this._q = new THREE.Quaternion();
@@ -56,11 +58,30 @@ export class World {
     const gate = createFinishGate(this.track.widthAt(this.level.finishS));
     this.placeOnTrack(gate, this.level.finishS, 0, 0);
     this.root.add(gate);
-    // 弹弓木桩
+    // 弹弓木桩（样式随弹弓升级等级变化）
     this.slingSpan = 6.4;
-    const posts = createSlingPosts(this.slingSpan);
-    this.placeOnTrack(posts, SLING.startS, 0, 0);
-    this.root.add(posts);
+    this.setSlingTier(slingTier(save.upgrades.sling));
+    // 旗门小旗（纯装饰）
+    for (const f of this.level.flags || []) {
+      const flag = createFlag(f.color);
+      this.placeOnTrack(flag, f.s, f.d, 0);
+      this.root.add(flag);
+    }
+  }
+
+  /**
+   * 更换弹弓外观（升级弹弓后立刻换成新样式）
+   * @param {object} tier config.SLING_TIERS 的一项
+   */
+  setSlingTier(tier) {
+    if (this.slingPosts) {
+      this.root.remove(this.slingPosts);
+      this.slingPosts.traverse((o) => o.geometry && o.geometry.dispose());
+    }
+    this.slingTier = tier;
+    this.slingPosts = createSlingPosts(this.slingSpan, tier);
+    this.placeOnTrack(this.slingPosts, SLING.startS, 0, 0);
+    this.root.add(this.slingPosts);
   }
 
   /**
@@ -317,13 +338,16 @@ export class World {
     const obs = this.level.obstacles;
     this.treeIdx = [];
     this.rockIdx = [];
+    this.moundIdx = [];
     obs.forEach((o, i) => {
       if (o.type === 'tree') this.treeIdx.push(i);
       else if (o.type === 'rock') this.rockIdx.push(i);
+      else if (o.type === 'mound') this.moundIdx.push(i);
     });
-    this.trees = new InstancedSet(treeParts(this.night), this.treeIdx.length);
-    this.rocks = new InstancedSet(rockParts(), this.rockIdx.length);
-    this.root.add(this.trees.group, this.rocks.group);
+    this.trees = new InstancedSet(treeParts(this.theme), this.treeIdx.length);
+    this.rocks = new InstancedSet(rockParts(this.theme), this.rockIdx.length);
+    this.mounds = new InstancedSet(moundParts(this.theme), this.moundIdx.length);
+    this.root.add(this.trees.group, this.rocks.group, this.mounds.group);
     this.movers = []; // [{i, obj}]
     obs.forEach((o, i) => {
       if (o.type === 'snowman' || o.type === 'snowball') {
@@ -362,7 +386,7 @@ export class World {
         deco.push({ s, d: side * (half + off), h: h - 0.2, sc: 0.8 + hash(s * 11 + side) * 0.9 });
       }
     }
-    const set = new InstancedSet(treeParts(this.night), deco.length);
+    const set = new InstancedSet(treeParts(this.theme), deco.length);
     deco.forEach((t, k) => {
       tr.toWorld(t.s, t.d, t.h, this._v);
       this._q.setFromEuler(this._e.set(0, hash(k) * 6, 0));
@@ -384,7 +408,7 @@ export class World {
     }
     // 终点后方再放一排大山作为背景
     for (let k = -3; k <= 3; k++) mts.push({ s: tr.length + 120, d: k * 70, r: 70, hgt: 110 + hash(k + 50) * 60 });
-    const mset = new InstancedSet(mountainParts(this.night), mts.length);
+    const mset = new InstancedSet(mountainParts(this.theme), mts.length);
     mts.forEach((m, k) => {
       tr.toWorld(m.s, m.d, -30, this._v);
       if (m.s >= tr.length) {
@@ -479,6 +503,7 @@ export class World {
     };
     place(this.trees, this.treeIdx, true);
     place(this.rocks, this.rockIdx, false);
+    place(this.mounds, this.moundIdx, false);
 
     // —— 雪人、雪球 ——
     for (const { i, obj } of this.movers) {

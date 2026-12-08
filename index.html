@@ -22,8 +22,9 @@
 
   <!-- 加载画面 -->
   <div id="loading">
-    <div class="load-cat">🐱</div>
-    <div id="loadingText">正在打蜡雪板…</div>
+    <div class="load-cat">🍄</div>
+    <div id="loadingText">正在加载香菇仔滑雪场…</div>
+    <div class="load-bar"><i></i></div>
   </div>
 
   <!-- ================= 主页 ================= -->
@@ -37,6 +38,7 @@
       <div id="hubChapter" class="sub-title">第1章 · 初雪坡</div>
     </div>
     <div class="side-btns">
+      <button class="icon-btn" id="btnDaily"><span>📅</span><b>每日</b><em class="dot" id="dailyDot"></em></button>
       <button class="icon-btn" id="btnLevels"><span>🗺️</span><b>选关</b></button>
       <button class="icon-btn" id="btnShop"><span>🛍️</span><b>商店</b></button>
       <button class="icon-btn" id="btnSettings"><span>⚙️</span><b>设置</b></button>
@@ -44,6 +46,12 @@
     <!-- 中间大片透明区域：点击开始 -->
     <div id="hubTap" class="hub-tap"><div class="tap-text">点击开始</div></div>
     <div class="hub-bottom">
+      <!-- 角色切换：在已拥有的角色之间左右切换 -->
+      <div class="char-switch">
+        <button class="cs-arrow" id="charPrev" aria-label="上一个角色">‹</button>
+        <div class="cs-name"><b id="charName">暹罗猫</b><small id="charCount">1/1</small></div>
+        <button class="cs-arrow" id="charNext" aria-label="下一个角色">›</button>
+      </div>
       <div class="carry-label">本局携带</div>
       <div class="carry" id="carryRow"></div>
       <div class="upgrades" id="upgradeRow"></div>
@@ -89,6 +97,10 @@
       <button id="useMagnet" class="item-btn magnet">🧲<i></i></button>
       <button id="useRocket" class="item-btn rocket">🚀<i></i></button>
     </div>
+    <!-- 滑行摇杆：手指按下的位置出现圆环，圆点跟着手指走 -->
+    <div id="joy" class="joy"><div id="joyKnob" class="joy-knob"></div></div>
+    <!-- 没按住时，底部显示一个淡淡的摇杆提示 -->
+    <div class="joy-idle"><div class="joy-knob"></div></div>
     <!-- 操作提示 -->
     <div id="hint" class="hint">
       <div class="hand">👆</div>
@@ -119,7 +131,7 @@
       </div>
       <div class="tabs">
         <button class="tab on" data-tab="items">道具</button>
-        <button class="tab" data-tab="cat">猫咪皮肤</button>
+        <button class="tab" data-tab="cat">角色</button>
         <button class="tab" data-tab="ski">雪板外观</button>
       </div>
       <div id="shopList" class="sheet-body scroll"></div>
@@ -163,10 +175,27 @@
     <div class="card">
       <h2>设置</h2>
       <div class="set-row"><span>音效</span><button class="switch" id="soundToggle">开</button></div>
-      <div class="set-row"><span>操作说明</span><small>起点：按住猫咪向下拉，松手发射<br />滑行：在屏幕上左右滑动控制方向</small></div>
+      <div class="set-row"><span>操作说明</span><small>起点：按住角色向下拉，松手发射<br />滑行：按住屏幕出现摇杆，左右拖动转向</small></div>
+      <div class="set-row redeem">
+        <span>口令兑换</span>
+        <div class="redeem-box"><input id="redeemInput" type="text" maxlength="16" placeholder="输入口令" autocomplete="off" /><button class="btn small" id="redeemBtn">兑换</button></div>
+      </div>
       <div class="set-row"><span>进度</span><button class="btn danger small" id="resetProgress">重置进度</button></div>
       <div class="res-btns"><button class="btn primary" id="settingsClose">好的</button></div>
-      <p class="ver">暹罗猫滑雪 v1.0</p>
+      <p class="ver">暹罗猫滑雪 v2.0</p>
+    </div>
+  </div>
+
+  <!-- ================= 每日（签到 + 任务） ================= -->
+  <div id="daily" class="modal">
+    <div class="card daily-card">
+      <button class="round-btn small close-x" id="dailyClose" aria-label="关闭">✕</button>
+      <h2>每日福利</h2>
+      <div class="daily-sec">每日签到 <small id="signinTip"></small></div>
+      <div id="signinGrid" class="signin-grid"></div>
+      <button class="btn primary" id="signinBtn">签到领取</button>
+      <div class="daily-sec">今日任务 <small>每天 0 点刷新</small></div>
+      <div id="taskList" class="task-list"></div>
     </div>
   </div>
 

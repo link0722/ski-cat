@@ -115,7 +115,10 @@ export const sfx = {
     tone(150, 0.6, 'sawtooth', 0.15, 600);
   },
   magnet: () => tone(300, 0.5, 'sine', 0.25, 900),
-  jump: () => tone(350, 0.3, 'triangle', 0.22, 800),
+  /** 起跳音效；vol 音量比例（冲坡顶小跳用 0.5） */
+  jump: (vol = 1) => tone(350, 0.3, 'triangle', 0.22 * vol, 800),
+  /** 签到/领奖：一串上升的音符 */
+  reward: () => [784, 988, 1175, 1568].forEach((f, i) => tone(f, 0.18, 'triangle', 0.22, null, i * 0.07)),
   land: () => noise(0.25, 900, 200, 0.4, 'lowpass'),
   fall: () => tone(700, 1.0, 'triangle', 0.25, 90),
   win: () => [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, 0.3, 'triangle', 0.25, null, i * 0.1)),

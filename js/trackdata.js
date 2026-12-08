@@ -43,9 +43,10 @@ export class TrackData {
     this.sl = new Float32Array(n); // 坡度（正=下坡）
     this.edge = new Uint8Array(n); // 边缘类型
     this.gap = new Uint8Array(n); // 1=此处是悬空的冰谷
+    this.hop = new Uint8Array(n); // 1=允许冲坡顶腾空（只有“大波浪/雪包”路段才会飞起来）
 
-    // —— 逐段积分出中心线 ——
-    let x = 0, z = 0, y = 0, h = 0, i = 0;
+    // —— 第一遍：逐段积分出中心线的水平位置，并记录每个采样点的原始坡度 ——
+    let x = 0, z = 0, h = 0, i = 0;
     let prevW = pieces[0].width;
     for (const p of pieces) {
       const steps = Math.round(p.len / STEP);
@@ -54,19 +55,21 @@ export class TrackData {
         const t = (k + 0.5) / steps;
         this.cx[i] = x;
         this.cz[i] = z;
-        this.cy[i] = y;
         this.hd[i] = h;
         // 宽度从上一段平滑过渡到本段（用 smoothstep 避免突变）
         const ws = t * t * (3 - 2 * t);
         this.wd[i] = prevW + (p.width - prevW) * Math.min(1, ws * 1.6);
-        this.sl[i] = p.slope;
+        // 坡度：基础坡度 + 波浪起伏（wave 让路面有上有下）
+        let sl = p.slope;
+        if (p.wave) sl += p.wave.amp * Math.sin((2 * Math.PI * k * STEP) / p.wave.period + (p.wave.phase || 0));
+        this.sl[i] = sl;
         this.edge[i] = p.edge === 'cliff' ? EDGE_CLIFF : EDGE_FENCE;
         this.gap[i] = p.gap ? 1 : 0;
+        this.hop[i] = p.wave && p.wave.hop ? 1 : 0;
         // 向前走一步
         h += turnPerStep;
         x += Math.sin(h) * STEP;
         z -= Math.cos(h) * STEP;
-        y -= p.slope * STEP;
         i++;
       }
       prevW = p.width;
@@ -75,12 +78,32 @@ export class TrackData {
     for (; i < n; i++) {
       this.cx[i] = x;
       this.cz[i] = z;
-      this.cy[i] = y;
       this.hd[i] = h;
       this.wd[i] = prevW;
       this.sl[i] = 0;
       this.edge[i] = EDGE_FENCE;
       this.gap[i] = 0;
+    }
+
+    // —— 第二遍：坡度平滑（滑动平均），让分段交界处变成圆滑的过渡，
+    //    否则坡度突变会在路面上形成“折角”，猫一冲过去就被弹飞 ——
+    const R = 4; // 平滑半径（采样点数）
+    const raw = Float32Array.from(this.sl);
+    for (let j = 0; j < n; j++) {
+      let sum = 0, cnt = 0;
+      for (let q = j - R; q <= j + R; q++) {
+        if (q < 0 || q >= n) continue;
+        sum += raw[q];
+        cnt++;
+      }
+      this.sl[j] = sum / cnt;
+    }
+
+    // —— 第三遍：按平滑后的坡度积分出高度 ——
+    let y = 0;
+    for (let j = 0; j < n; j++) {
+      this.cy[j] = y;
+      y -= this.sl[j] * STEP;
     }
   }
 
@@ -100,9 +123,18 @@ export class TrackData {
     return this.wd[i] + (this.wd[i + 1] - this.wd[i]) * t;
   }
 
-  /** 取 s 处坡度 */
+  /** 取 s 处坡度（正 = 下坡，负 = 上坡，线性插值保证连续） */
   slopeAt(s) {
-    return this.sl[this._idx(s)[0]];
+    const [i, t] = this._idx(s);
+    return this.sl[i] + (this.sl[i + 1] - this.sl[i]) * t;
+  }
+
+  /**
+   * 取 s 处路面的弯曲程度（坡度对距离的变化率）
+   * 正值 = 坡顶（路面向下弯，速度快时会腾空），负值 = 坡底
+   */
+  curvAt(s) {
+    return (this.slopeAt(s + 1) - this.slopeAt(s - 1)) / 2;
   }
 
   /** 取 s 处中心线高度 */
@@ -120,6 +152,11 @@ export class TrackData {
   /** s 处是否是悬崖边缘 */
   isCliffEdge(s) {
     return this.edge[this._idx(s)[0]] === EDGE_CLIFF;
+  }
+
+  /** s 处是否允许冲坡顶腾空 */
+  canHop(s) {
+    return this.hop[this._idx(s)[0]] === 1;
   }
 
   /** s 处是否是冰谷（没有地面） */

@@ -42,6 +42,8 @@ export const hud = {
     this.toasts = $('toasts');
     this.btnRocket = $('useRocket');
     this.btnMagnet = $('useMagnet');
+    this.joyEl = $('joy'); // 滑行摇杆圆环
+    this.joyKnob = $('joyKnob'); // 摇杆圆点
     // 速度表圆弧总长（用于 stroke-dasharray）
     this.arcLen = 2 * Math.PI * 50 * 0.75;
     $('btnPause').addEventListener('click', () => h.onPause());
@@ -69,8 +71,24 @@ export const hud = {
   setPhase(phase) {
     this.el.dataset.phase = phase;
     if (phase === 'aim') this.hint('按住猫咪向下拉，松手发射！', 'pull');
-    else if (phase === 'slide') this.hint('左右滑动控制方向', 'swipe');
+    else if (phase === 'slide') this.hint('按住屏幕左右拖动控制方向', 'swipe');
     else this.hint(null);
+    if (phase !== 'slide') this.joy(false);
+  },
+
+  /**
+   * 显示/移动滑行摇杆
+   * @param {boolean} on 是否显示（手指按着时显示）
+   * @param {number} cx 圆环中心 x（屏幕像素） @param {number} cy 圆环中心 y
+   * @param {number} kx 圆点相对中心的偏移 x @param {number} ky 圆点相对中心的偏移 y
+   */
+  joy(on, cx = 0, cy = 0, kx = 0, ky = 0) {
+    if (!this.joyEl) return;
+    this.el.classList.toggle('joying', on); // 按住时隐藏底部的“摇杆提示”
+    this.joyEl.classList.toggle('show', on);
+    if (!on) return;
+    this.joyEl.style.transform = `translate(${cx}px, ${cy}px)`;
+    this.joyKnob.style.transform = `translate(${kx}px, ${ky}px)`;
   },
 
   /**
@@ -79,6 +97,7 @@ export const hud = {
    * @param {'pull'|'swipe'} anim 手势动画类型
    */
   hint(text, anim) {
+    this.el.classList.toggle('hinting', !!text); // 显示提示时先隐藏底部的摇杆提示，避免重叠
     if (!text) {
       this.hintEl.classList.remove('show');
       return;
@@ -145,6 +164,7 @@ export const hud = {
    * @param {string} cls 样式类：good / bad / gold
    */
   toast(text, cls = '') {
+    if (!this.toasts) return; // 界面还没初始化
     const d = document.createElement('div');
     d.className = 'toast ' + cls;
     d.textContent = text;

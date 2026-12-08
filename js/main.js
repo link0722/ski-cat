@@ -7,8 +7,22 @@ import { save, persist } from './storage.js';
 import { unlock, setEnabled } from './audio.js';
 import { LEVEL_COUNT } from './levels.js';
 
+/**
+ * 修正 iPhone 主屏幕模式（PWA）的高度：
+ * 状态栏设为“透明”时，iOS 给网页的可用高度会少掉状态栏那一截，
+ * 结果画面底部留出一条空白。全屏模式下直接用整块屏幕的高度。
+ */
+function fitHeight() {
+  const standalone = navigator.standalone || window.matchMedia('(display-mode: standalone)').matches;
+  const portrait = window.innerHeight >= window.innerWidth;
+  const h = standalone && portrait ? Math.max(window.innerHeight, screen.height) : window.innerHeight;
+  document.documentElement.style.setProperty('--app-h', h + 'px');
+}
+
 /** 启动游戏 */
 function boot() {
+  fitHeight();
+  window.addEventListener('resize', fitHeight); // 必须在 Game 的 resize 监听之前注册，保证先算好高度
   const canvas = document.getElementById('game');
   const game = new Game(canvas);
   const ui = new UI(game);
@@ -41,8 +55,9 @@ function boot() {
   }
   requestAnimationFrame(loop);
 
-  // 隐藏加载画面
+  // 隐藏加载画面；每天第一次打开时弹出签到
   document.getElementById('loading').classList.add('hide');
+  setTimeout(() => ui.maybeShowDaily(), 500);
   // 方便在电脑浏览器控制台调试
   window.__game = game;
 }
