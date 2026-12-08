@@ -2,7 +2,7 @@
 // sw.js —— 离线缓存（Service Worker）
 // 每次发布新版本时，把 VERSION 加 1，手机上就会自动更新到新版本。
 // =============================================================
-const VERSION = 'skicat-v2';
+const VERSION = 'skicat-v3';
 
 /** 需要预先缓存的全部文件（游戏完全离线可玩） */
 const FILES = [
