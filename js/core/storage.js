@@ -1,8 +1,10 @@
 // =============================================================
-// storage.js —— 存档读写（localStorage）
+// storage.js —— 存档读写
 // 所有进度都在一个对象里，读写都走这里，方便以后改结构。
+// 存到哪里（浏览器 localStorage、小游戏同步存储）由平台层决定，这里不关心。
 // =============================================================
 import { STARTER, UPGRADE_KEYS, ITEM_KEYS } from './config.js';
+import { platform } from '../platform/index.js';
 
 const SAVE_KEY = 'skicat.save.v1';
 
@@ -52,10 +54,10 @@ function migrate(raw) {
 /** 当前内存中的存档（全局唯一） */
 export const save = load();
 
-/** 从 localStorage 读取存档；读取失败就用默认存档 */
+/** 从本地存储读取存档；读取失败就用默认存档 */
 function load() {
   try {
-    const txt = typeof localStorage !== 'undefined' ? localStorage.getItem(SAVE_KEY) : null;
+    const txt = platform.storageGet(SAVE_KEY);
     if (txt) return migrate(JSON.parse(txt));
   } catch (e) {
     console.warn('读取存档失败，使用新存档', e);
@@ -63,10 +65,10 @@ function load() {
   return defaultSave();
 }
 
-/** 把当前存档写回 localStorage */
+/** 把当前存档写回本地存储 */
 export function persist() {
   try {
-    if (typeof localStorage !== 'undefined') localStorage.setItem(SAVE_KEY, JSON.stringify(save));
+    platform.storageSet(SAVE_KEY, JSON.stringify(save));
   } catch (e) {
     console.warn('保存存档失败', e);
   }

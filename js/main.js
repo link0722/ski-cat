@@ -1,11 +1,14 @@
 // =============================================================
-// main.js —— 入口：创建游戏和界面，启动主循环，注册离线缓存
+// main.js —— 网页入口：创建游戏和界面，启动主循环，注册离线缓存
+// 小游戏有自己的入口（js/entry/），不经过这个文件。
 // =============================================================
-import { Game } from './game.js';
-import { UI } from './ui.js';
-import { save, persist } from './storage.js';
+import { Game } from './game/game.js';
+import { UI } from './ui/ui.js';
+import { hud } from './ui/hud.js';
+import { save, persist } from './core/storage.js';
 import { unlock, setEnabled } from './audio.js';
-import { LEVEL_COUNT } from './levels.js';
+import { LEVEL_COUNT } from './core/levels.js';
+import { platform } from './platform/index.js';
 
 /**
  * 修正 iPhone 主屏幕模式（PWA）的高度：
@@ -24,7 +27,7 @@ function boot() {
   fitHeight();
   window.addEventListener('resize', fitHeight); // 必须在 Game 的 resize 监听之前注册，保证先算好高度
   const canvas = document.getElementById('game');
-  const game = new Game(canvas);
+  const game = new Game(canvas, hud);
   const ui = new UI(game);
 
   // 读档：从上次选中的关卡开始（不能超过已解锁的关卡）
@@ -45,9 +48,10 @@ function boot() {
     if (!e.target.closest('.scroll')) e.preventDefault();
   }, { passive: false });
 
-  // 主循环
-  let last = performance.now();
-  function loop(now) {
+  // 主循环（时间戳统一从平台层拿）
+  let last = platform.now();
+  function loop() {
+    const now = platform.now();
     const dt = (now - last) / 1000;
     last = now;
     game.frame(dt);

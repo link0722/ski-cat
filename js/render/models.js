@@ -3,7 +3,8 @@
 // 不使用任何外部美术素材：猫、雪板、树、石头、雪人、弹弓、终点门……
 // 都由球、圆锥、方块等基础几何体组合而成。
 // =============================================================
-import * as THREE from '../vendor/three.module.min.js';
+import * as THREE from '../../vendor/three.module.min.js';
+import { platform } from '../platform/index.js';
 
 /** 材质缓存：同色材质只创建一次，节省内存 */
 const matCache = new Map();
@@ -38,7 +39,7 @@ function mk(geo, mat, pos = [0, 0, 0], scale = [1, 1, 1]) {
  * @param {object} skin 雪板外观配置（config.SKI_SKINS 的一项）
  */
 function skiTexture(skin) {
-  const c = document.createElement('canvas');
+  const c = platform.createCanvas();
   c.width = 32;
   c.height = 256;
   const g = c.getContext('2d');
@@ -1213,7 +1214,7 @@ export function createRope() {
  * @param {string} bg 背景色 @param {string} fg 文字色
  */
 export function textTexture(text, w, h, bg, fg) {
-  const c = document.createElement('canvas');
+  const c = platform.createCanvas();
   c.width = w;
   c.height = h;
   const g = c.getContext('2d');
@@ -1253,7 +1254,7 @@ export function createFinishGate(width) {
   banner.position.set(0, 4.5, 0);
   g.add(banner);
   // 地上的黑白格终点线
-  const c = document.createElement('canvas');
+  const c = platform.createCanvas();
   c.width = 256;
   c.height = 32;
   const cg = c.getContext('2d');
@@ -1272,7 +1273,7 @@ export function createFinishGate(width) {
 
 /** 加速带贴图（黄色箭头） */
 export function boostTexture() {
-  const c = document.createElement('canvas');
+  const c = platform.createCanvas();
   c.width = 128;
   c.height = 128;
   const g = c.getContext('2d');
@@ -1298,7 +1299,7 @@ export function boostTexture() {
 
 /** 圆形柔光贴图（雪花粒子、影子用） */
 export function softDotTexture(inner = 'rgba(255,255,255,1)', outer = 'rgba(255,255,255,0)') {
-  const c = document.createElement('canvas');
+  const c = platform.createCanvas();
   c.width = 64;
   c.height = 64;
   const g = c.getContext('2d');

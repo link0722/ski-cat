@@ -6,7 +6,6 @@
 // =============================================================
 import { DAILY_TASKS, SIGNIN_REWARDS, ITEMS } from './config.js';
 import { save, persist, grantReward } from './storage.js';
-import { hud } from './hud.js';
 
 /** 今天的日期字符串，例如 2026-12-08（用本地时间，跨过零点就是新的一天） */
 export function today() {
@@ -50,18 +49,21 @@ export function ensureDaily() {
  * 累加某类任务的进度（在游戏各处调用，例如吃到金币、通关、用火箭）
  * @param {string} key 统计口径（见 config.DAILY_TASKS 的 key）
  * @param {number} n 增加量
+ * @returns {boolean} 是否有任务刚好在这次达标（提示由调用方去弹，逻辑层不碰界面）
  */
 export function track(key, n = 1) {
-  if (!n) return;
+  if (!n) return false;
   ensureDaily();
   let changed = false;
+  let done = false;
   for (const t of save.daily.tasks) {
     if (t.key !== key || t.claimed || t.progress >= t.goal) continue;
     t.progress = Math.min(t.goal, t.progress + n);
     changed = true;
-    if (t.progress >= t.goal) hud.toast('每日任务完成！去主页领奖', 'good');
+    if (t.progress >= t.goal) done = true;
   }
   if (changed) persist();
+  return done;
 }
 
 /**

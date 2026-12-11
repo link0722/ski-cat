@@ -5,14 +5,14 @@
 import {
   UPGRADES, UPGRADE_KEYS, upgradeCost, ITEMS, ITEM_KEYS, CAT_SKINS, SKI_SKINS, CHAPTERS,
   SLING_TIERS, slingTier, REDEEM_CODES, SIGNIN_REWARDS,
-} from './config.js';
-import { LEVEL_COUNT, PER_CHAPTER } from './levels.js';
-import { save, persist, totalStars, resetSave, canAfford, spend, coinText } from './storage.js';
-import { sfx, setEnabled } from './audio.js';
+} from '../core/config.js';
+import { LEVEL_COUNT, PER_CHAPTER } from '../core/levels.js';
+import { save, persist, totalStars, resetSave, canAfford, spend, coinText } from '../core/storage.js';
+import { sfx, setEnabled } from '../audio.js';
 import { hud } from './hud.js';
 import {
   ensureDaily, track as trackDaily, taskInfo, claimTask, canSignin, signinDay, claimSignin, hasClaimable, rewardHTML, today,
-} from './daily.js';
+} from '../core/daily.js';
 
 const $ = (id) => document.getElementById(id);
 

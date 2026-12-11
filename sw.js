@@ -2,7 +2,7 @@
 // sw.js —— 离线缓存（Service Worker）
 // 每次发布新版本时，把 VERSION 加 1，手机上就会自动更新到新版本。
 // =============================================================
-const VERSION = 'skicat-v4';
+const VERSION = 'skicat-v5';
 
 /** 需要预先缓存的全部文件（游戏完全离线可玩） */
 const FILES = [
@@ -12,19 +12,21 @@ const FILES = [
   './css/style.css',
   './vendor/three.module.min.js',
   './js/main.js',
-  './js/config.js',
-  './js/storage.js',
-  './js/levels.js',
-  './js/trackdata.js',
-  './js/physics.js',
-  './js/models.js',
-  './js/track.js',
-  './js/effects.js',
   './js/audio.js',
-  './js/hud.js',
-  './js/ui.js',
-  './js/daily.js',
-  './js/game.js',
+  './js/platform/index.js',
+  './js/platform/web.js',
+  './js/core/config.js',
+  './js/core/storage.js',
+  './js/core/levels.js',
+  './js/core/trackdata.js',
+  './js/core/physics.js',
+  './js/core/daily.js',
+  './js/render/models.js',
+  './js/render/track.js',
+  './js/render/effects.js',
+  './js/game/game.js',
+  './js/ui/hud.js',
+  './js/ui/ui.js',
   './icons/icon-180.png',
   './icons/icon-192.png',
   './icons/icon-512.png',

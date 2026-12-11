@@ -4,10 +4,10 @@
 //       障碍物、金币、鱼干、装饰树、远山、夜间路灯等。
 // 每局开始时调用 sync() 把物理状态同步到画面上。
 // =============================================================
-import * as THREE from '../vendor/three.module.min.js';
-import { SLING, PHYS, slingTier } from './config.js';
-import { save } from './storage.js';
-import { obstacleD } from './physics.js';
+import * as THREE from '../../vendor/three.module.min.js';
+import { SLING, PHYS, slingTier } from '../core/config.js';
+import { save } from '../core/storage.js';
+import { obstacleD } from '../core/physics.js';
 import {
   flatMat, InstancedSet, treeParts, rockParts, mountainParts, coinParts, createFish, createSnowman,
   createSnowball, createSlingPosts, createFinishGate, boostTexture, moundParts, createFlag,

@@ -1,7 +1,9 @@
 // =============================================================
 // audio.js —— 用 Web Audio 实时合成音效（不需要任何音频文件）
 // 注意：iOS 要求必须在用户第一次点击后才能出声，见 unlock()。
+// 音频上下文从平台层拿（网页是 window.AudioContext，小游戏有自己的 WebAudio 实现）。
 // =============================================================
+import { platform } from './platform/index.js';
 
 let ctx = null; // AudioContext
 let master = null; // 总音量
@@ -15,9 +17,8 @@ let slideFilter = null;
 export function unlock() {
   try {
     if (!ctx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return;
-      ctx = new AC();
+      ctx = platform.createAudioContext();
+      if (!ctx) return;
       master = ctx.createGain();
       master.gain.value = enabled ? 0.6 : 0;
       master.connect(ctx.destination);

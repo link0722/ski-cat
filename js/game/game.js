@@ -5,29 +5,34 @@
 //   aim   拉弓：相机移到猫身后，按住向下拉，松手发射
 //   slide 滑行：左右滑动控制方向
 //   over  结束：等待结算弹窗
+// 这个类不直接画界面：局内界面（hud）由外部传进来，这里只负责告诉它发生了什么。
 // =============================================================
-import * as THREE from '../vendor/three.module.min.js';
-import { SLING, REWARD, CAT_SKINS, SKI_SKINS, JOY, getStats, deg, slingTier } from './config.js';
-import { getLevel, LEVEL_COUNT } from './levels.js';
-import { buildTrackData } from './trackdata.js';
-import { createRun, launch, stepRun, useRocket, useMagnet } from './physics.js';
-import { World } from './track.js';
-import { createCat, createRope, placeBetween, softDotTexture } from './models.js';
-import { Particles, Snowfall, SkiTrail } from './effects.js';
-import { save, persist, addCoins } from './storage.js';
-import { track as trackDaily } from './daily.js';
-import { sfx, updateSlide } from './audio.js';
-import { hud } from './hud.js';
+import * as THREE from '../../vendor/three.module.min.js';
+import { SLING, REWARD, CAT_SKINS, SKI_SKINS, JOY, getStats, deg, slingTier } from '../core/config.js';
+import { getLevel, LEVEL_COUNT } from '../core/levels.js';
+import { buildTrackData } from '../core/trackdata.js';
+import { createRun, launch, stepRun, useRocket, useMagnet } from '../core/physics.js';
+import { save, persist, addCoins } from '../core/storage.js';
+import { track } from '../core/daily.js';
+import { World } from '../render/track.js';
+import { createCat, createRope, placeBetween, softDotTexture } from '../render/models.js';
+import { Particles, Snowfall, SkiTrail } from '../render/effects.js';
+import { sfx, updateSlide } from '../audio.js';
+import { platform } from '../platform/index.js';
 
 /** 物理固定步长（120Hz，保证不同帧率下手感一致） */
 const FIXED_DT = 1 / 120;
 
 export class Game {
-  /** @param {HTMLCanvasElement} canvas 画布 */
-  constructor(canvas) {
+  /**
+   * @param {HTMLCanvasElement} canvas 上屏画布（3D 画在这里）
+   * @param {object} hud 局内界面：show / setPhase / setPower / joy / hint / update / setItems / toast
+   */
+  constructor(canvas, hud) {
     this.canvas = canvas;
+    this.hud = hud;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    this.renderer.setPixelRatio(Math.min(2, platform.getSize().pixelRatio || 1));
     this.scene = new THREE.Scene();
     // 近裁剪面不要太小：0.1 会让远处的深度精度变差，远山的雪顶和山体之间会闪烁
     this.camera = new THREE.PerspectiveCamera(60, 1, 0.3, 900);
@@ -83,7 +88,7 @@ export class Game {
 
     this.bindInput();
     this.resize();
-    window.addEventListener('resize', () => this.resize());
+    platform.onResize(() => this.resize());
   }
 
   // -----------------------------------------------------------
@@ -176,7 +181,7 @@ export class Game {
     if (this.thumbCache.has(id)) return this.thumbCache.get(id);
     // 第一次调用时创建离屏渲染器、场景、相机和灯光
     if (!this.thumbR) {
-      const canvas = document.createElement('canvas');
+      const canvas = platform.createCanvas();
       this.thumbR = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
       this.thumbR.setPixelRatio(1);
       this.thumbR.setSize(160, 160, false);
@@ -225,7 +230,7 @@ export class Game {
     this.trail.reset();
     this.particles.clear();
     this.world.knockAnim.clear();
-    hud.setPower(0);
+    this.hud.setPower(0);
   }
 
   // -----------------------------------------------------------
@@ -238,7 +243,7 @@ export class Game {
     this.paused = false;
     this.camInit = false; // 相机直接切回起点，不要从终点一路飞回来
     this.resetRun();
-    hud.show(false);
+    this.hud.show(false);
     updateSlide(0);
   }
 
@@ -247,9 +252,9 @@ export class Game {
     this.mode = 'aim';
     this.paused = false;
     this.previewSpin = false;
-    hud.show(true);
-    hud.setPhase('aim');
-    hud.update(this.run, SLING.startS); // 清掉上一局留下的距离、金币、进度数字
+    this.hud.show(true);
+    this.hud.setPhase('aim');
+    this.hud.update(this.run, SLING.startS); // 清掉上一局留下的距离、金币、进度数字
     this.refreshItems();
   }
 
@@ -269,84 +274,91 @@ export class Game {
   // 输入
   // -----------------------------------------------------------
 
-  /** 绑定触屏/鼠标/键盘输入 */
+  /** 绑定触屏/鼠标输入（都走平台层，网页、微信、抖音是同一套代码） */
   bindInput() {
-    const c = this.canvas;
-    c.addEventListener('pointerdown', (e) => this.onDown(e));
-    window.addEventListener('pointermove', (e) => this.onMove(e));
-    window.addEventListener('pointerup', (e) => this.onUp(e));
-    window.addEventListener('pointercancel', (e) => this.onUp(e));
-    // 键盘：电脑上调试用（←/→ 转向，空格发射）
-    window.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowLeft' || e.key === 'a') this.keys.left = true;
-      if (e.key === 'ArrowRight' || e.key === 'd') this.keys.right = true;
-      if (e.key === ' ' && this.mode === 'aim' && !this.paused) {
+    platform.onPointer((type, p) => {
+      if (type === 'down') this.onDown(p);
+      else if (type === 'move') this.onMove(p);
+      else this.onUp(p); // up / cancel
+    });
+    // 键盘：电脑上调试用（←/→ 转向，空格发射）。只有网页平台有 onKey
+    if (platform.onKey) platform.onKey((key, down) => {
+      if (key === 'ArrowLeft' || key === 'a') this.keys.left = down;
+      if (key === 'ArrowRight' || key === 'd') this.keys.right = down;
+      if (down && key === ' ' && this.mode === 'aim' && !this.paused) {
         this.pull.power = 1;
         this.doLaunch();
       }
     });
-    window.addEventListener('keyup', (e) => {
-      if (e.key === 'ArrowLeft' || e.key === 'a') this.keys.left = false;
-      if (e.key === 'ArrowRight' || e.key === 'd') this.keys.right = false;
-    });
   }
 
-  /** 手指按下 */
-  onDown(e) {
+  /**
+   * 记一笔每日任务；有任务刚好达标时弹提示
+   * @param {string} key 统计口径（见 config.DAILY_TASKS 的 key） @param {number} n 增加量
+   */
+  task(key, n = 1) {
+    if (track(key, n)) this.hud.toast('每日任务完成！去主页领奖', 'good');
+  }
+
+  /**
+   * 手指按下
+   * @param {{id:number, x:number, y:number}} p 指针（x/y 为屏幕像素）
+   */
+  onDown(p) {
     if (this.paused) return;
     if (this.mode === 'aim') {
       this.pull.active = true;
-      this.pull.id = e.pointerId;
-      this.pull.x0 = e.clientX;
-      this.pull.y0 = e.clientY;
-      hud.hint(null);
+      this.pull.id = p.id;
+      this.pull.x0 = p.x;
+      this.pull.y0 = p.y;
+      this.hud.hint(null);
     } else if (this.mode === 'slide') {
       // 手指按下的位置就是摇杆圆环的中心
-      this.steerTouch.id = e.pointerId;
-      this.steerTouch.cx = e.clientX;
-      this.steerTouch.cy = e.clientY;
+      this.steerTouch.id = p.id;
+      this.steerTouch.cx = p.x;
+      this.steerTouch.cy = p.y;
       this.input.steer = 0;
-      hud.joy(true, e.clientX, e.clientY, 0, 0);
-      hud.hint(null);
+      this.hud.joy(true, p.x, p.y, 0, 0);
+      this.hud.hint(null);
     }
   }
 
   /** 手指移动 */
-  onMove(e) {
+  onMove(p) {
     if (this.paused) return;
-    const W = window.innerWidth, H = window.innerHeight;
-    if (this.mode === 'aim' && this.pull.active && e.pointerId === this.pull.id) {
+    const W = this.viewW, H = this.viewH;
+    if (this.mode === 'aim' && this.pull.active && p.id === this.pull.id) {
       // 向下拉 = 往后拉弓；左右偏移 = 瞄准（往左拉向右飞）
-      const p = Math.max(0, Math.min(1, (e.clientY - this.pull.y0) / (H * 0.28)));
-      const ax = Math.max(-1, Math.min(1, (e.clientX - this.pull.x0) / (W * 0.35)));
+      const pw = Math.max(0, Math.min(1, (p.y - this.pull.y0) / (H * 0.28)));
+      const ax = Math.max(-1, Math.min(1, (p.x - this.pull.x0) / (W * 0.35)));
       // 力度每变化一档发出一声“吱”
-      if (Math.abs(p - this.pull.lastBeep) > 0.08) {
-        sfx.pull(p);
-        this.pull.lastBeep = p;
+      if (Math.abs(pw - this.pull.lastBeep) > 0.08) {
+        sfx.pull(pw);
+        this.pull.lastBeep = pw;
       }
-      this.pull.power = p;
+      this.pull.power = pw;
       this.pull.aimX = ax;
-      hud.setPower(p);
-    } else if (this.mode === 'slide' && this.steerTouch.id === e.pointerId) {
-      this.moveJoy(e.clientX, e.clientY);
+      this.hud.setPower(pw);
+    } else if (this.mode === 'slide' && this.steerTouch.id === p.id) {
+      this.moveJoy(p.x, p.y);
     }
   }
 
   /** 手指抬起 */
-  onUp(e) {
-    if (this.mode === 'aim' && this.pull.active && e.pointerId === this.pull.id) {
+  onUp(p) {
+    if (this.mode === 'aim' && this.pull.active && p.id === this.pull.id) {
       this.pull.active = false;
       if (this.pull.power >= SLING.minPower && !this.paused) this.doLaunch();
       else {
         this.pull.power = 0;
-        hud.setPower(0);
-        hud.setPhase('aim');
+        this.hud.setPower(0);
+        this.hud.setPhase('aim');
       }
     }
-    if (this.steerTouch.id === e.pointerId) {
+    if (this.steerTouch.id === p.id) {
       this.steerTouch.id = null;
       this.input.steer = 0;
-      hud.joy(false);
+      this.hud.joy(false);
     }
   }
 
@@ -373,7 +385,7 @@ export class Game {
     const raw = dx / R;
     const mag = Math.max(0, Math.abs(raw) - JOY.dead) / (1 - JOY.dead);
     this.input.steer = Math.sign(raw) * Math.min(1, mag);
-    hud.joy(true, st.cx, st.cy, dx, dy);
+    this.hud.joy(true, st.cx, st.cy, dx, dy);
   }
 
   /** 松手发射 */
@@ -386,11 +398,11 @@ export class Game {
       persist();
     }
     launch(this.run, this.pull.power, -this.pull.aimX * SLING.maxAim, s, d);
-    trackDaily('play', 1); // 每日任务：出发滑雪次数
+    this.task('play', 1); // 每日任务：出发滑雪次数
     this.mode = 'slide';
     this.pull.power = 0;
-    hud.setPower(0);
-    hud.setPhase('slide');
+    this.hud.setPower(0);
+    this.hud.setPhase('slide');
     this.refreshItems();
     sfx.launch();
     // 发射时扬起一阵雪
@@ -398,7 +410,7 @@ export class Game {
     this.particles.emit(this.tmp, { n: 30, speed: 5, up: 3, size: 0.35, life: 0.9 });
     // 3 秒后自动收起操作提示
     clearTimeout(this.hintTimer);
-    this.hintTimer = setTimeout(() => this.mode === 'slide' && hud.hint(null), 3000);
+    this.hintTimer = setTimeout(() => this.mode === 'slide' && this.hud.hint(null), 3000);
   }
 
   /** 拉弓时猫所在的赛道坐标 */
@@ -419,7 +431,7 @@ export class Game {
       st[k].show = this.mode === 'slide' && save.carry[k] && (save.items[k] > 0 || st[k].used);
       st[k].active = k === 'rocket' ? this.run.rocketT : this.run.magnetT;
     }
-    hud.setItems(st);
+    this.hud.setItems(st);
   }
 
   /**
@@ -434,13 +446,13 @@ export class Game {
     st.used = true;
     if (key === 'rocket') {
       useRocket(this.run);
-      trackDaily('rocket', 1); // 每日任务：使用火箭
+      this.task('rocket', 1); // 每日任务：使用火箭
       sfx.rocket();
-      hud.toast('火箭助推！', 'gold');
+      this.hud.toast('火箭助推！', 'gold');
     } else {
       useMagnet(this.run);
       sfx.magnet();
-      hud.toast('磁铁吸附！', 'good');
+      this.hud.toast('磁铁吸附！', 'good');
     }
     this.refreshItems();
   }
@@ -486,7 +498,7 @@ export class Game {
     ev.forEach((e) => this.handleEvent(e));
     const r = this.run;
     if (this.mode === 'slide') {
-      hud.update(r, SLING.startS);
+      this.hud.update(r, SLING.startS);
       this.refreshItems();
       updateSlide(r.airborne || r.ended ? 0 : r.v, r.surface);
     }
@@ -515,33 +527,33 @@ export class Game {
         break;
       case 'fish':
         sfx.fish();
-        hud.toast(`小鱼干 ${r.fishCount}/3`, 'gold');
+        this.hud.toast(`小鱼干 ${r.fishCount}/3`, 'gold');
         this.particles.emit(catPos, { n: 20, color: 0xffb74d, speed: 4, up: 4, size: 0.3, life: 0.8, grav: 0.4 });
         break;
       case 'hit':
         sfx.hit();
         this.shake = 0.6;
-        hud.toast('哎呀！', 'bad');
+        this.hud.toast('哎呀！', 'bad');
         this.particles.emit(catPos, { n: 28, speed: 5, up: 4, size: 0.4, life: 0.9 });
-        if (navigator.vibrate) navigator.vibrate(60);
+        platform.vibrate(60);
         break;
       case 'shield':
         sfx.shield();
-        hud.toast('护盾抵挡！', 'good');
+        this.hud.toast('护盾抵挡！', 'good');
         this.particles.emit(catPos, { n: 24, color: 0x4fc3f7, speed: 6, up: 3, size: 0.3, life: 0.6, grav: 0.2 });
         break;
       case 'boost':
         sfx.boost();
-        hud.toast('加速！', 'gold');
+        this.hud.toast('加速！', 'gold');
         break;
       case 'jump':
         sfx.jump();
-        trackDaily('air', 1); // 每日任务：腾空次数
+        this.task('air', 1); // 每日任务：腾空次数
         break;
       case 'hop':
         // 冲过坡顶腾空：小跳，不播放大跳台音效
         sfx.jump(0.5);
-        trackDaily('air', 1);
+        this.task('air', 1);
         break;
       case 'land': {
         // 冲击越大，震屏和扬雪越明显；轻轻落地几乎没有震动
@@ -553,14 +565,14 @@ export class Game {
       }
       case 'fall':
         sfx.fall();
-        hud.toast('掉下去了！', 'bad');
+        this.hud.toast('掉下去了！', 'bad');
         break;
       case 'fence':
         if (Math.random() < 0.3) this.particles.emit(this.track.toWorld(r.s, r.d, 0.2, this.tmp2), { n: 2, speed: 2, up: 2, size: 0.3, life: 0.5 });
         break;
       case 'finish':
         sfx.win();
-        hud.toast('冲过终点！', 'gold');
+        this.hud.toast('冲过终点！', 'gold');
         // 彩色纸屑
         [0xff5252, 0xffd740, 0x69f0ae, 0x40c4ff, 0xe040fb].forEach((c) =>
           this.particles.emit(catPos, { n: 14, color: c, speed: 9, up: 8, size: 0.3, life: 1.6, grav: 0.5, spread: 3 })
@@ -569,7 +581,7 @@ export class Game {
       case 'end':
         this.mode = 'over';
         this.endTimer = 0;
-        hud.setPhase('over');
+        this.hud.setPhase('over');
         updateSlide(0);
         if (e.reason !== 'finish') sfx.lose();
         this.endResult = this.settle();
@@ -599,11 +611,11 @@ export class Game {
     const coins = Math.round(raw * this.stats.coinMul);
     addCoins(coins);
     // 每日任务统计
-    trackDaily('coins', r.coinCount);
-    trackDaily('fish', r.fishCount);
-    trackDaily('dist', dist);
-    if (finished) trackDaily('finish', 1);
-    if (finished && stars === 3) trackDaily('stars3', 1);
+    this.task('coins', r.coinCount);
+    this.task('fish', r.fishCount);
+    this.task('dist', dist);
+    if (finished) this.task('finish', 1);
+    if (finished && stars === 3) this.task('stars3', 1);
     if (finished) {
       save.stars[id] = Math.max(prev, stars);
       if (id >= save.unlocked && id < LEVEL_COUNT) save.unlocked = id + 1;
@@ -871,7 +883,9 @@ export class Game {
   /** 窗口尺寸变化 */
   resize() {
     // 用画布的实际显示尺寸（CSS 已按 --app-h 修正过 iPhone 全屏高度）
-    const w = this.canvas.clientWidth || window.innerWidth, h = this.canvas.clientHeight || window.innerHeight;
+    const { width: w, height: h } = platform.getSize();
+    this.viewW = w;
+    this.viewH = h; // 拉弓、摇杆的位移都按它换算
     this.renderer.setSize(w, h, false);
     this.camera.aspect = w / h;
     // 竖屏手机：根据宽高比计算一个合适的竖直视野

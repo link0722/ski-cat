@@ -1,7 +1,7 @@
 // =============================================================
 // effects.js —— 视觉特效：粒子（雪花飞溅/金币闪光）、飘雪、雪板划痕
 // =============================================================
-import * as THREE from '../vendor/three.module.min.js';
+import * as THREE from '../../vendor/three.module.min.js';
 import { softDotTexture } from './models.js';
 
 /**
