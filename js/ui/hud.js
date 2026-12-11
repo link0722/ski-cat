@@ -171,7 +171,7 @@ export class Hud {
     L.hintHand = ui.layer('hud.hintHand', {
       z: 30,
       fit: (s) => [s.W / 2 - 50, s.H - s.B - this.hintBottom() - 92, 100, 64],
-      paint: () => text(L.hintHand.ctx, '👆', 50, 32, { size: 46, outline: false }),
+      paint: () => emoji(L.hintHand.ctx, '👆', 50, 32, 46),
       tick: (dt, now) => {
         const H = L.hintHand;
         const k = (now % 1400) / 1400; // 一个来回 1.4 秒
@@ -243,7 +243,7 @@ export class Hud {
     const x = 8; // 轨道左边缘（两边各留一点给比轨道宽的旗子和气泡）
     const top = 32; // 上面留给旗子
     const th = L.progress.h - top - 22; // 轨道高度（下面留给气泡探出去的部分）
-    text(c, '🏁', x + 15, 12, { size: 20, outline: false, shadow: 0 });
+    emoji(c, '🏁', x + 15, 12, 20);
     box(c, x, top, 30, th, 15, 'rgba(255, 255, 255, .55)', { border: 3, borderColor: '#3a6ea8' });
     const fh = (th - 6) * this.prog;
     if (fh > 0.5) {
@@ -304,7 +304,7 @@ export class Hud {
         g.addColorStop(0, '#ffffff');
         g.addColorStop(1, k === 'rocket' ? '#ffe0b2' : '#ffcdd2');
         circle(c, cx, cy, 29, g);
-        text(c, k === 'rocket' ? '🚀' : '🧲', cx, cy + 2, { size: 32, outline: false });
+        emoji(c, k === 'rocket' ? '🚀' : '🧲', cx, cy + 2, 32);
         // 右下角的角标：剩余秒数 / 已用 / 库存
         const badge = st.active > 0 ? `${Math.ceil(st.active)}s` : st.used ? '✓' : `×${st.count}`;
         const bw = Math.max(26, measure(c, badge, 12) + 10);

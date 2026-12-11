@@ -480,7 +480,7 @@ export class UI {
     c.rect(0, top, W, st.H - top);
     c.clip();
     c.translate(0, top - sc.offset);
-    this.drawChapters(c, L, 14, W - 28);
+    this.drawChapters(c, L, 14, W - 28, sc.offset - CHAPTER_H, sc.offset + (st.H - top) + CHAPTER_H);
     c.restore();
     L.endScroll();
   }
@@ -488,14 +488,16 @@ export class UI {
   /**
    * 依次画出 15 张章节卡片
    * @param {number} x 卡片左边缘 @param {number} w 卡片宽度（y 从 0 开始往下排）
+   * @param {number} from @param {number} to 这一帧能看到的范围（上下各多留一张卡片）
    */
-  drawChapters(c, L, x, w) {
+  drawChapters(c, L, x, w, from, to) {
     const gw = (w - 20 - 16) / 3; // 每个关卡格子的宽度
     const max = PER_CHAPTER * 3;
     CHAPTERS.forEach((ch, ci) => {
       const first = ci * PER_CHAPTER + 1;
       const lockedCh = first > save.unlocked;
       const y = ci * CHAPTER_H;
+      if (y > to || y + CHAPTER_H < from) return; // 不在屏幕里的章节不用画（滚动时才画得快）
       let got = 0;
       const cells = [];
       for (let k = 0; k < PER_CHAPTER; k++) {
@@ -515,7 +517,8 @@ export class UI {
       c.fillStyle = diagOf(c, ch.card, x, y, w, 64);
       c.fillRect(x, y, w, 64);
       box(c, x + 14, y + 10, 44, 44, 14, 'rgba(255, 255, 255, .3)');
-      emoji(c, ch.icon, x + 36, y + 32, 26);
+      // 章节图标是装饰性的 Emoji：这个平台没有这个字符时，就用章节序号代替
+      if (emoji(c, ch.icon, x + 36, y + 32, 26) === 'missing') text(c, String(ch.id), x + 36, y + 32, { size: 22, outline: false });
       text(c, `第 ${ch.id} 章`, x + 68, y + 23, { size: 11, outline: false, weight: 800, align: 'left', color: 'rgba(255, 255, 255, .9)' });
       text(c, ch.name, x + 68, y + 43, { size: 20, outline: false, shadow: 2, align: 'left' });
       const stTxt = `★ ${got}/${max}`;
@@ -707,7 +710,7 @@ export class UI {
         color = '#1b4a80';
       } else if (s.needStars) {
         const ok = stars >= s.needStars;
-        items = [{ t: 'emoji', s: '⭐', size: 13 }, { t: 'gap', size: 2 }, { t: 'text', s: `${s.needStars} 解锁`, size: 12 }];
+        items = [{ t: 'text', s: '★', size: 15, color: '#ffca28' }, { t: 'text', s: `${s.needStars} 解锁`, size: 12 }];
         bg = ok ? '#fff3c4' : '#eceff1';
         color = ok ? '#b26a00' : '#78909c';
       } else {

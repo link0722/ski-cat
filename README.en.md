@@ -70,7 +70,8 @@ js/
   core/              pure logic, no rendering or platform calls: config, levels, physics, track data, save, daily tasks
   render/            three.js: models, track scene, effects, UI overlay compositing (overlay.js)
   game/game.js       a single run plus the 3D scene (camera, input, launch, settlement)
-  ui/                every screen, all drawn on canvas: kit (layers/taps/scrolling), draw (drawing blocks), hud, ui (menus), panels
+  version.js         version number (shown in settings)
+  ui/                every screen, all drawn on canvas: kit (layers/taps/scrolling), draw (drawing blocks), vectors (icons), hud, ui (menus), panels
   entry/             mini game entry: shims, WebGL2 check, start
 minigame/            mini game project files: weixin/ douyin/ each with game.json, project.config.json
 tools/               build-minigame.mjs, serve.mjs, sim/ (simulator)
@@ -87,6 +88,8 @@ vendor/              three.js r187
 
 **UI**: mini games have no DOM, so every screen is drawn with Canvas 2D on offscreen canvases and composited over the 3D scene (`js/render/overlay.js`). The web build uses the same path.
 
+**Icons**: the functional icons (daily, levels, shop, settings, items, finish flag, lock, etc.) are drawn as vector paths in `js/ui/vectors.js` and do not depend on system fonts. Only decorative ones such as chapter icons still use Emoji, with a check at run time: without color Emoji they are drawn so they stay visible, and a missing character is replaced by the chapter number.
+
 **Sound**: all synthesized. Douyin's WebAudio has no filter node and gives no guarantee for scheduled automation, so sound effects degrade automatically (they sound a bit rougher). Oscillators cannot be previewed in the Douyin DevTools.
 
 **Save**: local, with a version number (`save.version`). When the structure changes, add the migration in `migrate()` in `storage.js`.
@@ -101,6 +104,7 @@ vendor/              three.js r187
 
 - **Commits**: one Chinese sentence describing the change (e.g. "新增 90 关起伏赛道、圆形摇杆……，修复……"). Regular work is committed straight to `main`; larger changes go through a branch. AI-assisted commits end with a `Co-Authored-By` trailer.
 - **Releasing the web version**: pushing to `main` publishes to GitHub Pages. Bump `VERSION` in `sw.js` so phones pick up the new version.
+- **Version number**: the version shown in settings lives in `js/version.js`; change it together with `package.json` and `VERSION` in `sw.js`. After a release, the version in settings tells you whether a phone has updated.
 - **Tuning numbers**: change `js/core/config.js` first.
 - **Adding a platform capability**: add the same field to all three files in `js/platform/`; field meanings are documented in `web.js`.
 - **three.js upgrades**: check which browser APIs the new `vendor/three.module.min.js` touches. The shims in `js/entry/minigame.js` only cover what is used today.

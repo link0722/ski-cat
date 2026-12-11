@@ -4,9 +4,18 @@
 // 微信小游戏、抖音小游戏共用同一份界面代码。
 // 配色、圆角、字号都沿用原来 style.css 里的设定，观感保持一致。
 // =============================================================
+import { platform } from '../platform/index.js';
+import { drawVector } from './vectors.js';
 
 /** 字体族（和原来 CSS 的 font-family 一致，最后兜底到系统无衬线字体） */
 export const FONT = '-apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+
+/**
+ * 画 Emoji 时用的字体：把系统的彩色表情字体排在最前面。
+ * 不能直接沿用 FONT——那样会先经过别的字体回退，iPhone 的 Safari 上
+ * 有一部分 Emoji 会变成一个几乎看不见的单色轮廓。
+ */
+const EMOJI_FONT = '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", "Twemoji Mozilla", sans-serif';
 
 /** 常用颜色 */
 export const COLOR = {
@@ -165,12 +174,72 @@ export function text(ctx, str, x, y, o = {}) {
   ctx.fillText(str, x, y);
 }
 
-/** 一个彩色 Emoji（颜色由系统字体决定，不受填充色影响） */
+/** Emoji 的位图缓存：字符@字号 → { canvas, color, blank } */
+const EMOJI_CACHE = new Map();
+
+/**
+ * 把一个 Emoji 预先画到一张小画布上，顺便看看画出来的是什么样子
+ * @returns {{canvas: HTMLCanvasElement|null, color: boolean, blank: boolean}}
+ *   canvas 画好的位图（什么都没画出来时为 null）
+ *   color  是不是彩色的（单色说明平台没有彩色 Emoji，要换成看得见的画法）
+ *   blank  什么都没画出来（平台没有这个字符）
+ */
+function renderEmoji(ch, size) {
+  const px = Math.ceil(size * 2); // 按两倍像素画，高分屏上也清楚
+  const canvas = platform.createCanvas();
+  canvas.width = px;
+  canvas.height = px;
+  const c = canvas.getContext('2d');
+  c.font = `${size}px ${EMOJI_FONT}`;
+  c.textAlign = 'center';
+  c.textBaseline = 'middle';
+  const info = { canvas, color: true, blank: false };
+  try {
+    c.fillText(ch, size, size);
+    const data = c.getImageData(0, 0, px, px).data;
+    let solid = 0, colorful = 0;
+    for (let i = 0; i < data.length; i += 16) { // 每隔 4 个像素抽一个
+      if (data[i + 3] < 40) continue;
+      solid++;
+      if (Math.max(data[i], data[i + 1], data[i + 2]) - Math.min(data[i], data[i + 1], data[i + 2]) > 40) colorful++;
+    }
+    info.blank = solid < (px * px) / 200; // 几乎没有不透明的像素：没画出来
+    info.color = colorful > solid * 0.2;
+  } catch (e) {
+    // 读不到像素（个别平台不让读）：就当它画出来了、而且是彩色的
+  }
+  return info;
+}
+
+/**
+ * 画一个 Emoji 图标。
+ * 界面上的功能性图标有自己的矢量画法（见 vectors.js），优先用矢量；
+ * 其余（章节图标这类装饰用的）才交给系统的表情字体，画一次缓存起来反复用。
+ * @param {number} x @param {number} y 中心 @param {number} size 边长
+ * @returns {'vector'|'color'|'mono'|'missing'} 这个图标是怎么画出来的
+ */
 export function emoji(ctx, ch, x, y, size) {
-  ctx.font = `${size}px ${FONT}`;
+  if (drawVector(ctx, ch, x, y, size)) return 'vector';
+  const key = `${ch}@${Math.round(size)}`;
+  let b = EMOJI_CACHE.get(key);
+  if (!b) EMOJI_CACHE.set(key, (b = renderEmoji(ch, Math.round(size))));
+  if (b.canvas && b.color && !b.blank) {
+    ctx.drawImage(b.canvas, x - size / 2, y - size / 2, size, size);
+    return 'color';
+  }
+  // 没有彩色 Emoji：还是用文字画，但画成“白色 + 深色描边”，深色、浅色背景上都能看见
+  ctx.save();
+  ctx.font = `${size}px ${EMOJI_FONT}`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = Math.max(2, size * 0.14);
+  ctx.strokeStyle = COLOR.ink;
+  ctx.strokeText(ch, x, y);
+  ctx.fillStyle = COLOR.white;
   ctx.fillText(ch, x, y);
+  ctx.restore();
+  return b.blank ? 'missing' : 'mono';
 }
 
 /** 一颗星（亮/灰两种状态） */
@@ -243,7 +312,7 @@ export function pill(ctx, cx, cy, items, o = {}) {
  * 圆形小按钮（主页的每日/选关等、局内的暂停/重来）
  */
 export function roundButton(ctx, cx, cy, r, label, o = {}) {
-  if (!o.flat) circle(ctx, cx, cy + r * 0.12, r, o.bg || 'rgba(20, 35, 60, .6)');
+  if (!o.flat) circle(ctx, cx, cy, r, o.bg || 'rgba(20, 35, 60, .6)');
   text(ctx, label, cx, cy, { size: o.size || r * 0.87, color: o.color || COLOR.white });
 }
 

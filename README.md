@@ -70,7 +70,8 @@ js/
   core/              纯逻辑，不依赖渲染和平台：配置、关卡、物理、赛道数据、存档、每日任务
   render/            three.js：模型、赛道场景、特效、界面贴图叠加（overlay.js）
   game/game.js       单局流程和 3D 场景（相机、输入、发射、结算）
-  ui/                全部界面，都画在画布上：kit（图层/点击/滚动）、draw（绘图积木）、hud、ui（菜单）、panels
+  version.js         版本号（设置界面里显示的）
+  ui/                全部界面，都画在画布上：kit（图层/点击/滚动）、draw（绘图积木）、vectors（图标）、hud、ui（菜单）、panels
   entry/             小游戏入口：补垫片、检查 WebGL2、启动
 minigame/            小游戏工程文件：weixin/ douyin/ 各有 game.json、project.config.json
 tools/               build-minigame.mjs（打包）、serve.mjs（本地服务器）、sim/（模拟器）
@@ -87,6 +88,8 @@ vendor/              three.js r187
 
 **界面**：小游戏没有 DOM，所有界面都用 Canvas 2D 画在离屏画布上，再贴到 3D 画面上方（`js/render/overlay.js`）。网页走同一条路径。
 
+**图标**：界面上的功能性图标（每日、选关、商店、设置、道具、终点旗、锁等）是用路径画的，见 `js/ui/vectors.js`，不依赖系统字体。只有章节图标这类装饰还用 Emoji，并且会自动检测：平台没有彩色 Emoji 时改成看得见的画法，没有这个字符时用章节序号代替。
+
 **音效**：全部实时合成。抖音的 WebAudio 没有滤波器节点、也不保证支持按时间表调度，音效会自动降级（声音会“毛”一些）；抖音的开发者工具里预览不出声音，要真机听。
 
 **存档**：本地存档，带版本号（`save.version`），改结构时在 `storage.js` 的 `migrate()` 里写迁移。
@@ -101,6 +104,7 @@ vendor/              three.js r187
 
 - **提交**：一行中文说明改了什么（例：“新增 90 关起伏赛道、圆形摇杆……，修复……”），不改写历史的常规操作直接提交到 `main`；大改动开分支合回。AI 协作的提交在末尾加一行 `Co-Authored-By`。
 - **发布网页版**：推到 `main` 会自动发布到 GitHub Pages。`sw.js` 里的 `VERSION` 加 1，手机上才会更新到新版本。
+- **版本号**： 设置里显示的版本在 `js/version.js`，发新版本时它和 `package.json`、`sw.js` 的 `VERSION` 一起改。打完包先看设置里的版本号，就知道手机有没有更新。
 - **改数值**：优先只改 `js/core/config.js`。
 - **加平台能力**：在 `js/platform/` 的三个实现里都补上同名字段，字段含义见 `web.js`。
 - **three.js 版本**：升级时注意 `vendor/three.module.min.js` 用到的浏览器接口，`js/entry/minigame.js` 里的垫片只覆盖了现在用到的这几样。

@@ -8,9 +8,7 @@ import { sfx, setEnabled } from '../audio.js';
 import { taskInfo, claimTask, canSignin, signinDay, claimSignin, rewardParts } from '../core/daily.js';
 import { box, button, measure, roundButton, roundRect, row, smallButtonRect, text } from './draw.js';
 import { hot, tap } from './kit.js';
-
-/** 设置面板底部显示的版本号 */
-const VERSION = '暹罗猫滑雪 v2.0';
+import { VERSION } from '../version.js';
 
 /**
  * 每日福利：7 天签到 + 今天的 3 个任务
@@ -169,6 +167,6 @@ export function paintSettings(ui, c, cw, L, repaint) {
   button(c, 0, y, cw, 50, '好的', 'primary');
   hot(L, 0, y, cw, 50, tap(() => ui.closeAll()));
   y += 50 + 10;
-  text(c, VERSION, cw / 2, y + 6, { size: 11, outline: false, color: 'rgba(255, 255, 255, .7)' });
+  text(c, `暹罗猫滑雪 v${VERSION}`, cw / 2, y + 6, { size: 11, outline: false, color: 'rgba(255, 255, 255, .7)' });
   return y + 16;
 }

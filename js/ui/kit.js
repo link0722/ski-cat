@@ -153,7 +153,8 @@ export class Layer {
     const inRect = (r, x, y) => x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
     let loose = null;
     for (const sc of Object.values(this.scrollers)) {
-      if (!inRect(sc, lx, ly)) continue;
+      // 滚动区记录的是 vx / vy / vw / vh（滚动过程中的可视范围）
+      if (!(lx >= sc.vx && ly >= sc.vy && lx < sc.vx + sc.vw && ly < sc.vy + sc.vh)) continue;
       const cy = ly + sc.offset; // 换算成内容坐标
       for (let i = this.hotspots.length - 1; i >= 0; i--) {
         const h = this.hotspots[i];
