@@ -6,7 +6,7 @@
 // 距离、速度只是顶部一小条，重画、重传都便宜。各块的可见性统一在
 // refresh() 里按当前阶段计算。
 // =============================================================
-import { measure, pill, roundButton, rowWidth, text, box, circle, roundRect, TOAST_COLOR } from './draw.js';
+import { emoji, measure, pill, roundButton, rowWidth, text, box, circle, roundRect, TOAST_COLOR } from './draw.js';
 
 /** 提示气泡从出现到消失的时间（秒） */
 const TOAST_TIME = 1.2;

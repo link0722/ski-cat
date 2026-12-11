@@ -2,4 +2,4 @@
 // version.js —— 游戏版本号（设置界面底部显示的就是它）
 // 发新版本时：改这里 → sw.js 里的 VERSION 加 1（手机才会更新）→ package.json 同步。
 // =============================================================
-export const VERSION = '2.1.0';
+export const VERSION = '2.1.1';
