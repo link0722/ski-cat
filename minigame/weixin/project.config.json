@@ -1,0 +1,13 @@
+{
+  "description": "微信开发者工具的项目配置。appid 先填 touristappid（游客模式）即可在工具里预览，拿到自己的 AppID 后替换",
+  "appid": "touristappid",
+  "projectname": "ski-cat-weixin",
+  "compileType": "game",
+  "setting": {
+    "es6": false,
+    "minified": false,
+    "urlCheck": false
+  },
+  "simulatorType": "wechat",
+  "condition": {}
+}

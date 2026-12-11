@@ -1,7 +1,10 @@
 // =============================================================
 // audio.js —— 用 Web Audio 实时合成音效（不需要任何音频文件）
 // 注意：iOS 要求必须在用户第一次点击后才能出声，见 unlock()。
-// 音频上下文从平台层拿（网页是 window.AudioContext，小游戏有自己的 WebAudio 实现）。
+//
+// 音频上下文从平台层拿。网页和微信是标准的 WebAudio；抖音的实现缺两样：
+// 滤波器节点、让音量/频率“按时间表自动变化”的方法。所以凡是用到这两样的
+// 地方都有降级：没有滤波器就直接出声，不能调度就用定时器一点点逼近。
 // =============================================================
 import { platform } from './platform/index.js';
 
@@ -12,6 +15,9 @@ let enabled = true; // 音效开关
 let slideNode = null; // 持续的滑雪“沙沙”声
 let slideGain = null;
 let slideFilter = null;
+
+/** 当前平台的 WebAudio 能力（创建音频上下文时检测） */
+const CAN = { schedule: true, filter: true };
 
 /** 第一次用户交互时调用：创建/恢复音频上下文 */
 export function unlock() {
@@ -26,8 +32,11 @@ export function unlock() {
       noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
       const data = noiseBuf.getChannelData(0);
       for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+      // 摸一下这个平台的 WebAudio 有哪些能力：先看平台层的声明，再看接口在不在
+      CAN.schedule = (!platform.audio || platform.audio.schedule !== false) && typeof master.gain.setValueAtTime === 'function';
+      CAN.filter = (!platform.audio || platform.audio.filter !== false) && typeof ctx.createBiquadFilter === 'function';
     }
-    if (ctx.state === 'suspended') ctx.resume();
+    if (ctx.state === 'suspended' && ctx.resume) ctx.resume();
   } catch (e) {
     console.warn('音频初始化失败', e);
   }
@@ -43,6 +52,66 @@ export function setEnabled(on) {
 }
 
 /**
+ * 把一个音频参数设成某个值
+ * @param {AudioParam} param @param {number} value @param {number} at 几秒之后
+ */
+function setParam(param, value, at = 0) {
+  if (CAN.schedule) param.setValueAtTime(value, ctx.currentTime + at);
+  else param.value = value;
+}
+
+/**
+ * 让一个音频参数在 dur 秒内从 from 平滑地变到 to
+ * @param {boolean} exp true = 按指数变化（音量、音高听起来才均匀），false = 线性
+ */
+function rampParam(param, from, to, dur, at = 0, exp = true) {
+  if (CAN.schedule) {
+    const t = ctx.currentTime + at;
+    if (exp) param.exponentialRampToValueAtTime(to, t + dur);
+    else param.linearRampToValueAtTime(to, t + dur);
+    return;
+  }
+  // 降级：每 30 毫秒左右设一次值，拼出一条近似曲线
+  setTimeout(() => {
+    const steps = Math.max(2, Math.round(dur / 0.03));
+    let k = 0;
+    const id = setInterval(() => {
+      k++;
+      const f = Math.min(1, k / (steps - 1));
+      param.value = exp ? from * Math.pow(to / from, f) : from + (to - from) * f;
+      if (k >= steps) clearInterval(id);
+    }, (dur / (steps - 1)) * 1000);
+  }, at * 1000);
+}
+
+/**
+ * 让一个音源在 at 秒后开始，响 dur 秒（外加一点收尾）后停
+ */
+function play(src, at, dur) {
+  if (CAN.schedule) {
+    const t = ctx.currentTime + at;
+    src.start(t);
+    src.stop(t + dur + 0.05);
+  } else {
+    // 降级：用定时器安排开始和结束
+    setTimeout(() => {
+      try {
+        src.start();
+        setTimeout(() => {
+          try {
+            src.stop();
+          } catch (e) {
+            // 已经停过了
+          }
+        }, (dur + 0.05) * 1000);
+      } catch (e) {
+        // 这个音源启动不了：直接不出这一声
+      }
+    }, at * 1000);
+  }
+}
+
+/**
  * 播放一个简单音调
  * @param {number} freq 起始频率 @param {number} dur 时长
  * @param {string} type 波形 @param {number} vol 音量 @param {number} toFreq 结束频率（滑音）
@@ -50,41 +119,44 @@ export function setEnabled(on) {
  */
 function tone(freq, dur, type = 'sine', vol = 0.3, toFreq = null, delay = 0) {
   if (!ctx || !enabled) return;
-  const t0 = ctx.currentTime + delay;
   const o = ctx.createOscillator();
   const g = ctx.createGain();
   o.type = type;
-  o.frequency.setValueAtTime(freq, t0);
-  if (toFreq) o.frequency.exponentialRampToValueAtTime(toFreq, t0 + dur);
-  g.gain.setValueAtTime(0.0001, t0);
-  g.gain.exponentialRampToValueAtTime(vol, t0 + 0.01);
-  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+  setParam(o.frequency, freq);
+  if (toFreq) rampParam(o.frequency, freq, toFreq, dur);
+  // 包络：10 毫秒内冲到音量，再到结束时衰减到接近 0
+  setParam(g.gain, 0.0001);
+  rampParam(g.gain, 0.0001, vol, 0.01);
+  rampParam(g.gain, vol, 0.0001, dur - 0.01, 0.01);
   o.connect(g).connect(master);
-  o.start(t0);
-  o.stop(t0 + dur + 0.05);
+  play(o, delay, dur);
 }
 
 /**
- * 播放一段滤波噪声（风声、撞击、嗖嗖声）
+ * 播放一段滤波噪声（风声、撞击、嗖嗖声）。
+ * 平台没有滤波器时（抖音）原样播放白噪声，声音会“毛”一些。
  * @param {number} dur 时长 @param {number} f0 滤波起始频率 @param {number} f1 滤波结束频率
  * @param {number} vol 音量 @param {string} type 滤波类型
  */
 function noise(dur, f0, f1, vol = 0.4, type = 'bandpass') {
   if (!ctx || !enabled) return;
-  const t0 = ctx.currentTime;
   const src = ctx.createBufferSource();
   src.buffer = noiseBuf;
-  const f = ctx.createBiquadFilter();
-  f.type = type;
-  f.Q.value = 1.2;
-  f.frequency.setValueAtTime(f0, t0);
-  f.frequency.exponentialRampToValueAtTime(f1, t0 + dur);
+  let node = src;
+  if (CAN.filter) {
+    const f = ctx.createBiquadFilter();
+    f.type = type;
+    f.Q.value = 1.2;
+    setParam(f.frequency, f0);
+    rampParam(f.frequency, f0, f1, dur);
+    src.connect(f);
+    node = f;
+  }
   const g = ctx.createGain();
-  g.gain.setValueAtTime(vol, t0);
-  g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-  src.connect(f).connect(g).connect(master);
-  src.start(t0);
-  src.stop(t0 + dur + 0.05);
+  setParam(g.gain, vol);
+  rampParam(g.gain, vol, 0.0001, dur);
+  node.connect(g).connect(master);
+  play(src, 0, dur);
 }
 
 /** 各种游戏音效 */
@@ -138,16 +210,30 @@ export function updateSlide(speed, surface) {
     slideNode = ctx.createBufferSource();
     slideNode.buffer = noiseBuf;
     slideNode.loop = true;
-    slideFilter = ctx.createBiquadFilter();
-    slideFilter.type = 'bandpass';
-    slideFilter.Q.value = 0.8;
     slideGain = ctx.createGain();
     slideGain.gain.value = 0;
-    slideNode.connect(slideFilter).connect(slideGain).connect(master);
+    if (CAN.filter) {
+      slideFilter = ctx.createBiquadFilter();
+      slideFilter.type = 'bandpass';
+      slideFilter.Q.value = 0.8;
+      slideNode.connect(slideFilter);
+      slideFilter.connect(slideGain);
+    } else {
+      slideNode.connect(slideGain); // 没有滤波器：只有一条平滑的音量线
+    }
+    slideGain.connect(master);
     slideNode.start();
   }
   const k = Math.min(1, speed / 30);
   const base = surface === 'ice' ? 2500 : surface === 'deep' ? 500 : 1200;
-  slideFilter.frequency.setTargetAtTime(base + k * 1500, ctx.currentTime, 0.1);
-  slideGain.gain.setTargetAtTime(speed > 0.5 ? 0.05 + k * 0.18 : 0, ctx.currentTime, 0.1);
+  /**
+   * 让一个参数在约 0.1 秒内靠拢目标值：能调度就用 setTargetAtTime，
+   * 不能就每帧自己往前挪一点（每帧挪 12%，60 帧下大约就是 0.1 秒的量级）
+   */
+  const follow = (param, target) => {
+    if (CAN.schedule && typeof param.setTargetAtTime === 'function') param.setTargetAtTime(target, ctx.currentTime, 0.1);
+    else param.value += (target - param.value) * 0.12;
+  };
+  if (slideFilter) follow(slideFilter.frequency, base + k * 1500);
+  follow(slideGain.gain, speed > 0.5 ? 0.05 + k * 0.18 : 0);
 }

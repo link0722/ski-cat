@@ -1,0 +1,8 @@
+{
+  "appid": "touristappid",
+  "projectname": "ski-cat-douyin",
+  "setting": {
+    "es6": false,
+    "urlCheck": false
+  }
+}

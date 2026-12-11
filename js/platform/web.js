@@ -49,6 +49,9 @@ export const platform = {
   /** 平台名：'web' | 'weixin' | 'douyin'，调试和埋点时用来区分来源 */
   name: 'web',
 
+  /** 浏览器的 WebAudio 是标准实现：滤波器、按时间表调度都支持（音效据此决定要不要降级） */
+  audio: { schedule: true, filter: true },
+
   /** 上屏画布（3D 渲染用）。网页上就是 index.html 里的 <canvas id="game"> */
   getScreenCanvas() {
     return document.getElementById('game');

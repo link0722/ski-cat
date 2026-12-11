@@ -4,3 +4,5 @@ tasks/
 .DS_Store
 Thumbs.db
 node_modules/
+# 小游戏打包产物（npm run build 生成，不进仓库）
+dist/

@@ -6,11 +6,14 @@
 import { STARTER, UPGRADE_KEYS, ITEM_KEYS } from './config.js';
 import { platform } from '../platform/index.js';
 
-const SAVE_KEY = 'skicat.save.v1';
+const SAVE_KEY = 'skicat.save.v1'; // 存档的存储位置。名字带 v1 但不要改：改了老玩家就找不到自己的进度了
+/** 存档结构的版本号：以后调整存档结构时加 1，并在 migrate() 里写从旧版本迁移的办法 */
+const SAVE_VERSION = 2;
 
 /** 生成一份全新的默认存档 */
 function defaultSave() {
   return {
+    version: SAVE_VERSION, // 存档结构版本
     coins: STARTER.coins, // 金币
     upgrades: { sling: 0, ski: 0, handling: 0, income: 0 }, // 四项升级等级
     items: { ...STARTER.items }, // 道具库存数量
@@ -35,6 +38,8 @@ function defaultSave() {
 function migrate(raw) {
   const d = defaultSave();
   const s = { ...d, ...raw };
+  // 最早期（v2 之前）的存档没有 version 字段：字段结构完全一样，补上版本号就算迁移完成
+  s.version = SAVE_VERSION;
   s.upgrades = { ...d.upgrades, ...(raw.upgrades || {}) };
   s.items = { ...d.items, ...(raw.items || {}) };
   s.carry = { ...d.carry, ...(raw.carry || {}) };
