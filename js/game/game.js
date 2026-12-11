@@ -826,9 +826,8 @@ export class Game {
    * 绳子一头在雪橇上、一头在身体上，所以按整体（root）的坐标来算
    */
   updateRope() {
-    const parts = this.cat;
-    const { sled, rope, ropeSegs, arms, lean } = parts;
-    if (!rope) return;
+    const { lean, parts } = this.cat;
+    const { sled, rope, ropeSegs, arms } = parts;
     rope.visible = true;
     // 提绳环的位置（雪橇可能略有倾斜和抬升）
     _ropeA.set(SLED.grip[0], SLED.grip[1], SLED.grip[2]).applyEuler(sled.rotation).add(sled.position);
