@@ -1,6 +1,6 @@
 {
   "name": "ski-cat",
-  "version": "2.2.2",
+  "version": "2.3.0",
   "private": true,
   "type": "module",
   "description": "暹罗猫滑雪：用弹弓把暹罗猫发射出去、一路滑到终点的 3D 滑雪小游戏（网页 / 微信小游戏 / 抖音小游戏）",
@@ -9,7 +9,9 @@
     "build": "node tools/build-minigame.mjs",
     "build:weixin": "node tools/build-minigame.mjs weixin",
     "build:douyin": "node tools/build-minigame.mjs douyin",
-    "check": "node tools/build-minigame.mjs --check"
+    "check": "node tools/build-minigame.mjs --check && node tools/check-offline.mjs",
+    "check:offline": "node tools/check-offline.mjs",
+    "check:levels": "node tools/check-levels.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

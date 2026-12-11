@@ -327,7 +327,7 @@ export function stepRun(run, input, dt, ev) {
  * @param {number} dt 时间步长
  */
 function collect(run, list, kind, ev, dt) {
-  const R = PHYS.coinRadius;
+  const R = kind === 'fish' ? PHYS.fishRadius : PHYS.coinRadius;
   const catH = run.h + 0.8;
   for (const c of list) {
     if (c.taken) continue;

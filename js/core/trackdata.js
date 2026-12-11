@@ -61,7 +61,11 @@ export class TrackData {
         this.wd[i] = prevW + (p.width - prevW) * Math.min(1, ws * 1.6);
         // 坡度：基础坡度 + 波浪起伏（wave 让路面有上有下）
         let sl = p.slope;
-        if (p.wave) sl += p.wave.amp * Math.sin((2 * Math.PI * k * STEP) / p.wave.period + (p.wave.phase || 0));
+        if (p.wave) {
+          sl += p.wave.amp * Math.sin((2 * Math.PI * k * STEP) / p.wave.period + (p.wave.phase || 0));
+          // 叠一道长周期的大缓坡（amp2），路面除了近处的起伏，还有整座山那样的起落
+          if (p.wave.amp2) sl += p.wave.amp2 * Math.sin((2 * Math.PI * k * STEP) / p.wave.period2 + (p.wave.phase2 || 0));
+        }
         this.sl[i] = sl;
         this.edge[i] = p.edge === 'cliff' ? EDGE_CLIFF : EDGE_FENCE;
         this.gap[i] = p.gap ? 1 : 0;

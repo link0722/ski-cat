@@ -28,7 +28,8 @@ export const PHYS = {
   rampVyMax: 9, // 跳台起跳竖直速度上限：速度极快时也不会飞出几百米、越过后面的路段
   rampHeight: 1.4, // 跳台最高点高度（起跳从这个高度开始）
   catRadius: 0.5, // 猫的碰撞半径
-  coinRadius: 1.3, // 金币/鱼干拾取半径
+  coinRadius: 1.3, // 金币拾取半径
+  fishRadius: 1.9, // 鱼干拾取半径（鱼干比金币大；后期速度三四十米每秒，窗口太窄的话根本吃不到）
   magnetRadius: 8, // 磁铁吸附半径
   finishBrake: 2.5, // 过终点后的刹车摩擦
   crestMinV: 9, // 冲过坡顶时，速度高于此值才可能腾空
@@ -173,8 +174,8 @@ export const STARTER = {
 };
 
 /**
- * 15 个章节的名称与配色主题（每章 6 关，共 90 关）
- *   icon   选关页章节图标
+ * 10 张地图的名称与配色主题（每张 20 关，共 200 关）
+ *   icon   选关页的地图图标
  *   sky/fog/snow  天空 / 雾 / 雪道颜色
  *   night  夜间（暗色灯光 + 路灯 + 暴风雪）
  *   ground 半球光的地面反光色（暖色章节用暖色）
@@ -195,16 +196,11 @@ export const CHAPTERS = [
   { id: 7, name: '樱花雪谷', icon: '🌸', sky: 0xf9d6e4, fog: 0xfbe3ee, snow: 0xfdf0f5, leaf: [0xf06292, 0xf8bbd0], ground: 0xd9a3b8, flakes: 0.4, card: ['#ff9ec4', '#e0558f'] },
   { id: 8, name: '糖果雪乡', icon: '🍭', sky: 0xcbe6ff, fog: 0xe4f0ff, snow: 0xfff4fa, leaf: [0xba68c8, 0x4fc3f7], rock: 0xf48fb1, mtn: [0xce93d8, 0xffffff], card: ['#d69cff', '#8f5bd6'] },
   { id: 9, name: '火山温泉', icon: '🌋', sky: 0xf4a98a, fog: 0xf0c2a6, snow: 0xefe0d6, ground: 0x9a6a55, sun: 0xffd2b0, rock: 0x5d4a44, mtn: [0x5d4037, 0xffccbc], card: ['#ff8a65', '#c0392b'] },
-  { id: 10, name: '冰川迷宫', icon: '🏔️', sky: 0x8fd0ec, fog: 0xbfe6f5, snow: 0xe0f4fb, leaf: [0x1e7f74, 0x2ea496], rock: 0x7fb3c8, flakes: 0.3, card: ['#5ad1f0', '#1f7fae'] },
-  { id: 11, name: '星空雪顶', icon: '✨', sky: 0x0e1433, fog: 0x1c2552, snow: 0xaebde0, night: true, card: ['#7a7ff0', '#2a2c78'] },
-  { id: 12, name: '竹林雪道', icon: '🎋', sky: 0xcdeedb, fog: 0xe0f3e8, snow: 0xeef8f1, leaf: [0x689f38, 0x9ccc65], ground: 0x9fbf95, card: ['#9be36a', '#4c9a2a'] },
-  { id: 13, name: '黄昏长坡', icon: '🌇', sky: 0xffb38a, fog: 0xffd0b0, snow: 0xfbe6da, leaf: [0xd84315, 0xffa726], ground: 0xc48a6a, sun: 0xffc9a0, card: ['#ffb36b', '#e0603a'] },
-  { id: 14, name: '雪崩峡谷', icon: '🌨️', sky: 0x9db4c8, fog: 0xbfcdd8, snow: 0xe8eef3, flakes: 0.7, card: ['#9fb4c9', '#4d6a87'] },
-  { id: 15, name: '香菇仔之巅', icon: '🍄', sky: 0xb9a8ea, fog: 0xd7ccf4, snow: 0xf4f0fd, tree: 'mushroom', mtn: [0x8a6fd1, 0xffffff], ground: 0xa595d6, flakes: 0.5, card: ['#c39bff', '#6d4bc9'] },
+  { id: 10, name: '香菇仔之巅', icon: '🍄', sky: 0xb9a8ea, fog: 0xd7ccf4, snow: 0xf4f0fd, tree: 'mushroom', mtn: [0x8a6fd1, 0xffffff], ground: 0xa595d6, flakes: 0.5, card: ['#c39bff', '#6d4bc9'] },
 ];
 
-/** 每章关卡数 */
-export const PER_CHAPTER = 6;
+/** 每张地图的关卡数 */
+export const PER_CHAPTER = 20;
 
 /**
  * 弹弓外观分级：弹弓升级等级达到 min 后换成对应样式

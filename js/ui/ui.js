@@ -18,10 +18,32 @@ import {
 } from './draw.js';
 import { popEase, hot, tap } from './kit.js';
 import { skiSwatch, swatch, upgradeIcon } from './icons.js';
+import { drawRoute } from './route.js';
 import { paintDaily, paintSettings } from './panels.js';
 
-/** 选关页里每张章节卡片占的高度（含卡片之间的间距） */
-const CHAPTER_H = 295;
+/**
+ * 选关页每张地图卡片里关卡格子的排法：4 列，每格是这一关的路线小图，下面跟着三颗星
+ *   LV_TILE_H 小图高度；LV_ROW_H 每行高度；CHAPTER_H 一张卡片占的高度（含卡片之间的间距）
+ */
+const LV_COLS = 4;
+const LV_TILE_H = 58;
+const LV_ROW_H = 92;
+const CHAPTER_H = 102 + LV_ROW_H * Math.ceil(PER_CHAPTER / LV_COLS);
+
+/**
+ * 路线小图的底：白色上面淡淡晕一层地图的颜色，白色的路线描边在上面看得清
+ * @param {string} tint 地图卡片的颜色 @param {boolean} night 夜间地图 @param {string} border 描边色
+ */
+function tileBg(c, x, y, w, h, tint, night, border) {
+  box(c, x, y, w, h, 12, ['#ffffff', '#f4f8fc'], { border: 2.5, borderColor: border });
+  c.save();
+  roundRect(c, x, y, w, h, 12);
+  c.clip();
+  c.globalAlpha = night ? 0.16 : 0.3;
+  c.fillStyle = tint;
+  c.fillRect(x, y, w, h);
+  c.restore();
+}
 
 /** 升级等级对应的“品阶”名称（0~5），显示在升级卡片角标上 */
 const TIER_NAMES = ['普通', '青铜', '白银', '黄金', '钻石', '传说'];
@@ -206,7 +228,7 @@ export class UI {
     const ch = CHAPTERS[Math.floor((id - 1) / PER_CHAPTER)];
     const titleH = short ? 36 : 44;
     text(c, `关卡 ${id}`, W / 2, st.T + 56 + titleH / 2, { size: short ? 30 : 38 });
-    pill(c, W / 2, st.T + 56 + titleH + 17, [{ t: 'emoji', s: ch.icon, size: 16 }, { t: 'gap', size: 4 }, { t: 'text', s: `第${ch.id}章 · ${ch.name}`, size: 14 }], { h: 26, bg: 'rgba(20, 35, 60, .45)' });
+    pill(c, W / 2, st.T + 56 + titleH + 17, [{ t: 'emoji', s: ch.icon, size: 16 }, { t: 'gap', size: 4 }, { t: 'text', s: `地图${ch.id} · ${ch.name}`, size: 14 }], { h: 26, bg: 'rgba(20, 35, 60, .45)' });
 
     // —— 左侧一列按钮：每日、选关、商店、设置 ——
     const btns = [['📅', '每日', () => this.openDaily()], ['🗺️', '选关', () => this.openLevels()], ['🛍️', '商店', () => this.openShop()], ['⚙️', '设置', () => this.openSettings()]];
@@ -419,7 +441,7 @@ export class UI {
   }
 
   // -----------------------------------------------------------
-  // 选关：每章一张主题卡片
+  // 选关：每张地图一张卡片
   // -----------------------------------------------------------
 
   openLevels() {
@@ -444,10 +466,11 @@ export class UI {
     this.game.loadLevel(id);
   }
 
-  /** 让选关列表滚到当前关卡所在的那一章（下一次绘制时生效） */
+  /** 让选关列表滚到当前关卡所在的那一张地图，当前关卡落在屏幕上方一点的位置（下一次绘制时生效） */
   scrollLevelsToCurrent() {
-    const ci = Math.floor((this.game.levelId - 1) / PER_CHAPTER);
-    this.levelsScrollTo = Math.max(0, ci * CHAPTER_H - 60);
+    const id = this.game.levelId - 1;
+    const row = Math.floor((id % PER_CHAPTER) / LV_COLS);
+    this.levelsScrollTo = Math.max(0, Math.floor(id / PER_CHAPTER) * CHAPTER_H + 76 + row * LV_ROW_H - 120);
     this.levelsLayer.invalidate();
   }
 
@@ -468,7 +491,7 @@ export class UI {
     L.hot(14, st.T + 10, 46, 46, tap(() => this.closeLevels()));
     text(c, '选择关卡', W / 2, st.T + 33, { size: 26 });
 
-    // 章节卡片列表（可以上下滚动）
+    // 地图卡片列表（可以上下滚动）
     const top = st.T + 68;
     const sc = L.scroll('list', 0, top, W, st.H - top, CHAPTERS.length * CHAPTER_H + 20 + st.B);
     if (this.levelsScrollTo != null) {
@@ -486,18 +509,18 @@ export class UI {
   }
 
   /**
-   * 依次画出 15 张章节卡片
+   * 依次画出每张地图的卡片：上面是地图名和星星进度，下面每关一格路线小图
    * @param {number} x 卡片左边缘 @param {number} w 卡片宽度（y 从 0 开始往下排）
    * @param {number} from @param {number} to 这一帧能看到的范围（上下各多留一张卡片）
    */
   drawChapters(c, L, x, w, from, to) {
-    const gw = (w - 20 - 16) / 3; // 每个关卡格子的宽度
     const max = PER_CHAPTER * 3;
+    const gw = (w - 20 - (LV_COLS - 1) * 8) / LV_COLS; // 每个关卡格子的宽度
     CHAPTERS.forEach((ch, ci) => {
       const first = ci * PER_CHAPTER + 1;
       const lockedCh = first > save.unlocked;
       const y = ci * CHAPTER_H;
-      if (y > to || y + CHAPTER_H < from) return; // 不在屏幕里的章节不用画（滚动时才画得快）
+      if (y > to || y + CHAPTER_H < from) return; // 不在屏幕里的地图不用画（滚动时才画得快）
       let got = 0;
       const cells = [];
       for (let k = 0; k < PER_CHAPTER; k++) {
@@ -517,46 +540,55 @@ export class UI {
       c.fillStyle = diagOf(c, ch.card, x, y, w, 64);
       c.fillRect(x, y, w, 64);
       box(c, x + 14, y + 10, 44, 44, 14, 'rgba(255, 255, 255, .3)');
-      // 章节图标是装饰性的 Emoji：这个平台没有这个字符时，就用章节序号代替
+      // 地图图标是装饰性的 Emoji：这个平台没有这个字符时，就用序号代替
       if (emoji(c, ch.icon, x + 36, y + 32, 26) === 'missing') text(c, String(ch.id), x + 36, y + 32, { size: 22, outline: false });
-      text(c, `第 ${ch.id} 章`, x + 68, y + 23, { size: 11, outline: false, weight: 800, align: 'left', color: 'rgba(255, 255, 255, .9)' });
+      text(c, `第 ${ch.id} 张地图`, x + 68, y + 23, { size: 11, outline: false, weight: 800, align: 'left', color: 'rgba(255, 255, 255, .9)' });
       text(c, ch.name, x + 68, y + 43, { size: 20, outline: false, shadow: 2, align: 'left' });
       const stTxt = `★ ${got}/${max}`;
       const pw = measure(c, stTxt, 14) + 20;
       box(c, x + w - 14 - pw, y + 18, pw, 28, 14, 'rgba(0, 0, 0, .22)');
       text(c, stTxt, x + w - 14 - pw / 2, y + 33, { size: 14, outline: false, color: '#ffe082' });
-      // 这一章的星星进度线
+      // 这张地图的星星进度线
       c.fillStyle = 'rgba(0, 0, 0, .08)';
       c.fillRect(x, y + 64, w, 5);
       c.fillStyle = diagOf(c, ['#ffd54f', '#ff9800'], x, 0, x + w, 0);
       c.fillRect(x, y + 64, (w * got) / max, 5);
       c.restore();
 
-      // —— 关卡圆徽章（3 列 × 2 行）——
+      // —— 每关一格：这一关的路线小图（4 列 × 5 行）——
       c.save();
-      if (lockedCh) c.globalAlpha = 0.55; // 还没解锁的章节整体变暗
+      if (lockedCh) c.globalAlpha = 0.55; // 还没解锁的地图整体变暗
       cells.forEach((cell, k) => {
-        const cx = x + 10 + (k % 3) * (gw + 8) + gw / 2;
-        const cy = y + 117 + Math.floor(k / 3) * 98;
-        if (cell.id === this.game.levelId) circle(c, cx, cy, 38, 'rgba(255, 213, 79, .55)'); // 当前关卡外面一圈光
-        circle(c, cx, cy + 4, 32, 'rgba(0, 0, 0, .18)'); // 底下的影子
-        circle(c, cx, cy, 32, cell.locked ? ['#cfd8dc', '#90a4ae'] : ch.card, { border: 4, borderColor: cell.stars === 3 ? '#ffd54f' : '#ffffff' });
-        for (let i = 0; i < 3; i++) star(c, cx + (i - 1) * 17, cy + 47, 14, i < cell.stars);
-        if (cell.locked) {
-          emoji(c, '🔒', cx, cy, 22);
-          return;
+        const bx = x + 10 + (k % LV_COLS) * (gw + 8);
+        const by = y + 76 + Math.floor(k / LV_COLS) * LV_ROW_H;
+        const cx = bx + gw / 2, cy = by + LV_TILE_H / 2;
+        if (cell.id === this.game.levelId) {
+          // 当前关卡：小图外面一圈光
+          roundRect(c, bx - 4, by - 4, gw + 8, LV_TILE_H + 8, 15);
+          c.fillStyle = 'rgba(255, 213, 79, .6)';
+          c.fill();
         }
-        circle(c, cx - 10, cy - 14, 13, 'rgba(255, 255, 255, .45)'); // 左上角的高光
-        text(c, String(cell.id), cx, cy, { size: 26 });
-        L.hot(cx - gw / 2, cy - 36, gw, 108, tap(() => this.pickLevel(cell.id)));
+        if (cell.locked) box(c, bx, by, gw, LV_TILE_H, 12, ['#eceff1', '#cfd8dc'], { border: 2.5, borderColor: '#ffffff' });
+        else tileBg(c, bx, by, gw, LV_TILE_H, ch.card[0], ch.night, cell.stars === 3 ? '#ffd54f' : 'rgba(255, 255, 255, .95)');
+        // 格子里只画路线（不叠关卡号，免得挡住路线的起点）；关卡号放在下面星星那一行的左边
+        drawRoute(c, cell.id, bx, by, gw, LV_TILE_H, { color: ch.card[1], plain: cell.locked });
+        if (cell.locked) emoji(c, '🔒', cx, cy + 2, 18);
+        // 星星那一行：左边是关卡号的小圆角牌（宽度跟着数字位数变，三位数也放得下），右边是三颗星
+        const sy = by + LV_TILE_H + 16, num = String(cell.id);
+        const nw = Math.max(17, measure(c, num, 11) + 9);
+        box(c, bx, sy - 9, nw, 18, 9, cell.locked ? ['#eceff1', '#b0bec5'] : ch.card, { border: 1.5, borderColor: '#ffffff' });
+        text(c, num, bx + nw / 2, sy, { size: 11, outline: false });
+        const scx = bx + nw + 4 + (gw - nw - 4) / 2;
+        for (let i = 0; i < 3; i++) star(c, scx + (i - 1) * 12, sy, 9, i < cell.stars);
+        L.hot(bx - 4, by - 8, gw + 8, LV_ROW_H - 8, tap(() => this.pickLevel(cell.id)));
       });
       c.restore();
       if (!lockedCh) return;
 
-      // 没解锁的章节：中间盖一条说明
+      // 没解锁的地图：中间盖一条说明
       const tip = `通关第 ${first - 1} 关解锁`;
       const tw = 19 + 6 + measure(c, tip, 14) + 28;
-      const ty = y + 69 + (CHAPTER_H - 16 - 69) * 0.62 - 16;
+      const ty = y + 69 + (CHAPTER_H - 16 - 69) * 0.58 - 16;
       box(c, x + w / 2 - tw / 2, ty, tw, 32, 16, 'rgba(20, 35, 60, .78)');
       emoji(c, '🔒', x + w / 2 - tw / 2 + 19, ty + 16, 17);
       text(c, tip, x + w / 2 - tw / 2 + 26, ty + 17, { size: 14, align: 'left' });

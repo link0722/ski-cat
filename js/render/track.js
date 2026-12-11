@@ -22,6 +22,11 @@ function hash(n) {
   return x - Math.floor(x);
 }
 
+/** 路边的树长在地形带上的高度：离路边越远地势越高（和 profile() 里的雪堤断面一致） */
+function bankHeight(off) {
+  return off < 4 ? 1.4 : off < 12 ? 1.4 + ((off - 4) / 8) * 3.1 : 4.5 + ((off - 12) / 22) * 6.5;
+}
+
 export class World {
   /**
    * @param {THREE.Scene} scene 场景
@@ -372,23 +377,42 @@ export class World {
   /** 装饰：两侧树林、远山、悬崖警示杆、夜间路灯 */
   buildDecor() {
     const tr = this.track;
-    // —— 两侧树林 ——
-    const deco = [];
+    /**
+     * 别的路段会不会经过某个点的附近。“别的路段”指沿路相隔 110 米以上的——紧挨着的自然就是脚下这条路。
+     * 路线绕回来时会离自己不远，树和山要是种到另一段路面上就很穿帮，所以种之前先问一下它。
+     */
+    const clear = (x, z, s, pad) => {
+      for (let i = 0; i < tr.n; i += 3) {
+        if (Math.abs(i - s) < 110) continue;
+        if (Math.hypot(tr.cx[i] - x, tr.cz[i] - z) < tr.wd[i] / 2 + pad) return false;
+      }
+      return true;
+    };
+
+    // —— 两侧树林：随机的散树，加上关卡指定的树（弯道外侧一排、林间段两旁） ——
+    const spots = [];
     for (let s = 4; s < tr.length; s += 4.5) {
       const i = Math.floor(s);
-      const cliff = tr.edge[i] === 1;
+      const half = tr.wd[i] / 2;
       for (const side of [-1, 1]) {
         if (hash(s * 3 + side) < 0.35) continue;
-        const half = tr.wd[i] / 2;
         const off = 3.5 + hash(s * 5 + side * 7) * 26;
         // 悬崖路段：树长在下面的山谷里
-        const h = cliff ? -36 : off < 4 ? 1.4 : off < 12 ? 1.4 + ((off - 4) / 8) * 3.1 : 4.5 + ((off - 12) / 22) * 6.5;
-        deco.push({ s, d: side * (half + off), h: h - 0.2, sc: 0.8 + hash(s * 11 + side) * 0.9 });
+        const h = tr.edge[i] === 1 ? -36 : bankHeight(off);
+        spots.push({ s, d: side * (half + off), h: h - 0.2, sc: 0.8 + hash(s * 11 + side) * 0.9 });
       }
+    }
+    for (const t of this.level.trees || []) {
+      spots.push({ s: t.s, d: t.d, h: bankHeight(Math.abs(t.d) - tr.widthAt(t.s) / 2) - 0.2, sc: t.size });
+    }
+    const deco = [];
+    for (const t of spots) {
+      tr.toWorld(t.s, t.d, t.h, this._v);
+      if (clear(this._v.x, this._v.z, t.s, 1.5)) deco.push({ ...t, x: this._v.x, y: this._v.y, z: this._v.z });
     }
     const set = new InstancedSet(treeParts(this.theme), deco.length);
     deco.forEach((t, k) => {
-      tr.toWorld(t.s, t.d, t.h, this._v);
+      this._v.set(t.x, t.y, t.z);
       this._q.setFromEuler(this._e.set(0, hash(k) * 6, 0));
       this._s.setScalar(t.sc);
       this._m.compose(this._v, this._q, this._s);
@@ -398,26 +422,33 @@ export class World {
     this.root.add(set.group);
 
     // —— 远山 ——
-    const mts = [];
+    const cand = [];
     const count = Math.ceil(tr.length / 60) + 4;
     for (let k = 0; k < count; k++) {
       const s = (k / count) * (tr.length + 200) - 60;
       for (const side of [-1, 1]) {
-        mts.push({ s: Math.max(0, Math.min(tr.length, s)), d: side * (90 + hash(k * 3 + side) * 110), r: 45 + hash(k * 7 + side) * 50, hgt: 55 + hash(k * 9 + side) * 85 });
+        cand.push({ s: Math.max(0, Math.min(tr.length, s)), d: side * (90 + hash(k * 3 + side) * 110), r: 45 + hash(k * 7 + side) * 50, hgt: 55 + hash(k * 9 + side) * 85 });
       }
     }
     // 终点后方再放一排大山作为背景
-    for (let k = -3; k <= 3; k++) mts.push({ s: tr.length + 120, d: k * 70, r: 70, hgt: 110 + hash(k + 50) * 60 });
+    const endHd = tr.headingAt(tr.length);
+    for (let k = -3; k <= 3; k++) cand.push({ s: tr.length, d: k * 70, r: 70, hgt: 110 + hash(k + 50) * 60, ahead: 120, hd: endHd });
+    // 同理：另一段路面会经过的地方不放山
+    const mts = cand
+      .map((m) => {
+        tr.toWorld(m.s, m.d, -30, this._v);
+        if (m.ahead) {
+          // 终点后面这排山：沿最后的方向往前推
+          this._v.x += Math.sin(m.hd) * m.ahead;
+          this._v.z -= Math.cos(m.hd) * m.ahead;
+          this._v.y -= 30;
+        }
+        return { ...m, x: this._v.x, y: this._v.y, z: this._v.z };
+      })
+      .filter((m) => clear(m.x, m.z, m.s + (m.ahead || 0), m.r + 14));
     const mset = new InstancedSet(mountainParts(this.theme), mts.length);
     mts.forEach((m, k) => {
-      tr.toWorld(m.s, m.d, -30, this._v);
-      if (m.s >= tr.length) {
-        // 超出赛道末端的山：沿最后的方向继续往前推
-        const hd = tr.headingAt(tr.length);
-        this._v.x += Math.sin(hd) * 120;
-        this._v.z -= Math.cos(hd) * 120;
-        this._v.y -= 30;
-      }
+      this._v.set(m.x, m.y, m.z);
       this._q.setFromEuler(this._e.set(0, hash(k * 5) * 6, 0));
       this._s.set(m.r, m.hgt, m.r);
       this._m.compose(this._v, this._q, this._s);

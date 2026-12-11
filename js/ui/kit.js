@@ -17,6 +17,13 @@ import { sfx } from '../audio.js';
 const TAP_SLOP = 8;
 /** 松手后的惯性速度低于这个值（像素/秒）就停下 */
 const FLICK_MIN = 30;
+/** 顺势一甩的速度上限（像素/秒）。正常滑动远远到不了，只是防止异常的时间间隔算出离谱的速度 */
+const FLING_MAX = 4000;
+/**
+ * 两次拖动事件之间最短按多长时间算（毫秒）。卡顿之后几步拖动挤在一起处理时，
+ * 实测的时间间隔会接近 0，速度 = 位移 ÷ 时间就大得离谱
+ */
+const MOVE_MIN_MS = 10;
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
@@ -288,7 +295,7 @@ export class Root {
         const now = platform.now();
         const dy = y - t.lastY;
         t.lastY = y;
-        if (now > t.lastT) t.v = -dy / ((now - t.lastT) / 1000);
+        if (now > t.lastT) t.v = clamp(-dy / (Math.max(MOVE_MIN_MS, now - t.lastT) / 1000), -FLING_MAX, FLING_MAX);
         t.lastT = now;
         const before = t.sc.offset;
         t.sc.offset = clamp(before - dy, 0, t.sc.max);

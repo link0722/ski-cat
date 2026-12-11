@@ -2,13 +2,19 @@
 // sw.js —— 离线缓存（Service Worker）
 // 每次发布新版本时，把 VERSION 加 1，手机上就会自动更新到新版本。
 // =============================================================
-const VERSION = 'skicat-v11';
+const VERSION = 'skicat-v12';
 
-/** 需要预先缓存的全部文件（游戏完全离线可玩） */
+/**
+ * 需要预先缓存的全部文件（游戏完全离线可玩）。
+ * 新增了 js 文件要记得加进来；tools/check-offline.mjs 会核对这份清单和入口实际引用到的模块是否一致。
+ */
 const FILES = [
   './',
   './index.html',
   './manifest.webmanifest',
+  './icons/icon-180.png',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
   './css/style.css',
   './vendor/three.module.min.js',
   './js/main.js',
@@ -34,6 +40,7 @@ const FILES = [
   './js/ui/vectors.js',
   './js/ui/hud.js',
   './js/ui/panels.js',
+  './js/ui/route.js',
   './js/ui/ui.js',
 ];
 

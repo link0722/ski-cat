@@ -115,8 +115,8 @@ export class Game {
   }
 
   /**
-   * 根据章节设置天空、雾、灯光、飘雪
-   * @param {object} ch 章节配置
+   * 根据地图主题设置天空、雾、灯光、飘雪
+   * @param {object} ch 地图配置
    */
   applyTheme(ch) {
     this.scene.background = new THREE.Color(ch.sky);
