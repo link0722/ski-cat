@@ -1,6 +1,6 @@
 // =============================================================
 // ui.js —— 菜单界面：主页（升级卡片、道具携带、角色切换）、选关、
-//          商店（道具/角色/雪板）、每日福利、结算弹窗、暂停、设置
+//          商店（道具/角色/雪橇）、每日福利、结算弹窗、暂停、设置
 // 全部画在画布上（见 kit.js、draw.js），网页和小游戏共用同一份界面。
 // 每日福利和设置两个面板的内容在 panels.js 里。
 // =============================================================
@@ -586,7 +586,7 @@ export class UI {
 
   /**
    * 切换商店标签页
-   * @param {'items'|'cat'|'ski'} tab 道具 / 角色 / 雪板
+   * @param {'items'|'cat'|'ski'} tab 道具 / 角色 / 雪橇
    */
   setShopTab(tab) {
     this.shopTab = tab;
@@ -628,7 +628,7 @@ export class UI {
     L.hot(W - 48, 14, 36, 36, tap(() => this.closeShop()));
 
     // 标签页
-    const tabs = [['items', '道具'], ['cat', '角色'], ['ski', '雪板外观']];
+    const tabs = [['items', '道具'], ['cat', '角色'], ['ski', '雪橇外观']];
     const tabW = (W - 24 - 12) / 3;
     tabs.forEach(([id, label], i) => {
       const x = 12 + i * (tabW + 6);
@@ -641,7 +641,7 @@ export class UI {
     // 下面的内容
     const top = 108;
     const vw = W - 24;
-    const kind = this.shopTab; // 'items'（道具）| 'cat'（角色）| 'ski'（雪板）
+    const kind = this.shopTab; // 'items'（道具）| 'cat'（角色）| 'ski'（雪橇）
     const contentH = kind === 'items' ? ITEM_KEYS.length * 82 - 8 : Math.ceil((kind === 'cat' ? CAT_SKINS : SKI_SKINS).length / 3) * 148 + 40;
     const sc = L.scroll('body', 12, top, vw, sh - top, contentH);
     c.save();
@@ -681,7 +681,7 @@ export class UI {
   }
 
   /**
-   * 角色 / 雪板标签页：三列的小卡片
+   * 角色 / 雪橇标签页：三列的小卡片
    * @param {'cat'|'ski'} kind
    */
   paintShopSkins(c, L, w, kind) {
@@ -723,7 +723,7 @@ export class UI {
       row(c, items.map((it) => (it.t === 'text' ? { ...it, color } : it)), x + cw / 2, y + 116);
       L.hot(x, y, cw, ch, tap(() => this.onSkin(kind, s.id)));
     });
-    text(c, `点击${kind === 'cat' ? '角色' : '雪板'}可在上方预览；再点一次购买或装备`, w / 2, Math.ceil(skins.length / 3) * 148 + 16, { size: 12, outline: false, weight: 700, color: '#cfe0ff' });
+    text(c, `点击${kind === 'cat' ? '角色' : '雪橇'}可在上方预览；再点一次购买或装备`, w / 2, Math.ceil(skins.length / 3) * 148 + 16, { size: 12, outline: false, weight: 700, color: '#cfe0ff' });
   }
 
   /**
@@ -989,8 +989,8 @@ export class UI {
         ? '吃到全部 3 条小鱼干就能拿满三星！'
         : '完美！三星通关！'
       : r.reason === 'fall'
-        ? '冲上跳台前速度要够快，也可以升级弹弓、雪板或带上火箭'
-        : '用金币升级弹弓和雪板，就能滑得更远！';
+        ? '冲上跳台前速度要够快，也可以升级弹弓、雪橇或带上火箭'
+        : '用金币升级弹弓和雪橇，就能滑得更远！';
     const m = this.openModal((c, cw, L) => {
       let y = 26;
       text(c, REASON_TEXT[r.reason] || '本局结束', cw / 2, y, { size: 28 });

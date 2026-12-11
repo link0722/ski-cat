@@ -15,13 +15,18 @@ import { createRun, launch, stepRun, useRocket, useMagnet } from '../core/physic
 import { save, persist, addCoins } from '../core/storage.js';
 import { track } from '../core/daily.js';
 import { World } from '../render/track.js';
-import { createCat, createRope, placeBetween, softDotTexture } from '../render/models.js';
+import { SLED, createCat, createRope, placeBetween, softDotTexture } from '../render/models.js';
 import { Particles, Snowfall, SkiTrail } from '../render/effects.js';
 import { sfx, updateSlide } from '../audio.js';
 import { platform } from '../platform/index.js';
 
 /** 物理固定步长（120Hz，保证不同帧率下手感一致） */
 const FIXED_DT = 1 / 120;
+/** 摆提绳时用的临时向量 */
+const _ropeA = new THREE.Vector3();
+const _ropeB = new THREE.Vector3();
+const _ropeP = new THREE.Vector3();
+const _ropeQ = new THREE.Vector3();
 
 export class Game {
   /**
@@ -149,7 +154,7 @@ export class Game {
   /**
    * 重建猫模型（换皮肤后调用）
    * @param {string} catId 猫咪皮肤 id（默认用已装备的）
-   * @param {string} skiId 雪板外观 id
+   * @param {string} skiId 雪橇外观 id
    */
   rebuildCat(catId = save.equipped.cat, skiId = save.equipped.ski) {
     if (this.cat) {
@@ -194,12 +199,13 @@ export class Game {
       this.thumbBuf = new Uint8Array(SIZE * SIZE * 4);
       // 从角色正前方偏右上方拍（角色前方是 -z）；拍上半身（头 + 围巾），小格子里也能看清脸
       this.thumbCam = new THREE.PerspectiveCamera(30, 1, 0.1, 20);
-      this.thumbCam.position.set(0.7, 1.3, -2.1);
-      this.thumbCam.lookAt(0, 1.0, 0);
+      this.thumbCam.position.set(0.8, 1.5, -2.0);
+      this.thumbCam.lookAt(0, 1.25, 0);
     }
     const cs = CAT_SKINS.find((s) => s.id === id) || CAT_SKINS[0];
     const model = createCat(cs, SKI_SKINS[0]);
     model.parts.arms[1].rotation.z = 1.6; // 举起右手打招呼
+    model.parts.scarfTail.rotation.x = 1.25; // 围巾尾巴垂在背后（不然在小图里横着伸出去像多出一条胳膊）
     this.thumbScene.add(model.root);
     // 画到渲染目标（透明底），再把像素读出来；画完把清屏颜色恢复原样
     const oldColor = this.renderer.getClearColor(new THREE.Color());
@@ -497,6 +503,7 @@ export class Game {
       this.particles.update(dt);
     }
     this.updateCat(dt);
+    this.updateRope();
     this.updateSling();
     this.updateCamera(dt);
     this.world.sync(this.run, this.time, this.paused ? 0 : dt);
@@ -686,7 +693,7 @@ export class Game {
     const rel = this.mode === 'slide' || this.mode === 'over' ? r.a : -this.pull.aimX * SLING.maxAim * this.pull.power;
     const yaw = -(heading + rel);
 
-    // —— 贴合路面的前后倾角：雪板要顺着坡面，否则在起伏路上板头/板尾会插进雪里 ——
+    // —— 贴合路面的前后倾角：雪橇要顺着坡面，否则在起伏路上板头/板尾会插进雪里 ——
     //   在猫前后各 0.7 米处取路面高度，算出坡面倾角（正 = 前方高、抬头）
     const ca = Math.cos(rel), sa = Math.sin(rel);
     const groundY = (ss, dd) => this.track.heightAt(ss) + this.world.rampOffset(ss, dd);
@@ -716,7 +723,7 @@ export class Game {
       parts.arms[1].rotation.z = 0.9;
     } else {
       // 滑行：向转弯方向侧身，速度越快身体越压低
-      //   侧身只作用在上半身（lean），雪板单独贴地，所以板子不会插进雪里
+      //   侧身只作用在上半身（lean），雪橇单独贴地，所以滑刀不会插进雪里
       let roll = Math.max(-0.4, Math.min(0.4, -r.a * 0.6));
       let pitch = -0.15 * speedK;
       if (r.stumble > 0) {
@@ -728,22 +735,25 @@ export class Game {
         pitch += t * 5;
       }
       lean.rotation.set(pitch, 0, roll);
-      // 侧倾时以脚底为轴，外侧的脚会往下压；把身体抬高一点，保证脚始终踩在板上而不是陷进雪里
+      // 侧倾时以脚底为轴，外侧的脚会往下压；把身体抬高一点，保证脚始终踩在板面上而不是陷进雪里
       lean.position.y = Math.abs(Math.sin(roll)) * 0.17 + (r.airborne ? 0 : -0.04 * speedK);
       // 空中张开双臂
       const armOpen = r.airborne ? 1.4 : 0.55;
       parts.arms[0].rotation.z += (-armOpen - parts.arms[0].rotation.z) * Math.min(1, dt * 8);
       parts.arms[1].rotation.z += (armOpen - parts.arms[1].rotation.z) * Math.min(1, dt * 8);
     }
-    // 雪板：只做很小的立刃角（内刃着地），并稍微抬高避免板边穿进地面
-    if (parts.skis) {
+    // 右手向前伸出去握雪橇的提绳（腾空时收回一些）
+    const reach = this.mode === 'slide' || this.mode === 'over' ? (r.airborne ? 0.35 : 0.85) : 0.3;
+    parts.arms[1].rotation.x += (reach - parts.arms[1].rotation.x) * Math.min(1, dt * 8);
+    // 雪橇：只做很小的立刃角，并稍微抬高避免滑刀穿进地面
+    if (parts.sled) {
       if (r.falling) {
-        // 掉下悬崖：雪板跟着身体一起翻滚
-        parts.skis.rotation.copy(lean.rotation);
+        // 掉下悬崖：雪橇跟着身体一起翻滚
+        parts.sled.rotation.copy(lean.rotation);
       } else {
         const edge = this.mode === 'slide' || this.mode === 'over' ? lean.rotation.z * 0.18 : 0;
-        parts.skis.rotation.set(0, 0, edge);
-        parts.skis.position.y = Math.abs(Math.sin(edge)) * 0.2;
+        parts.sled.rotation.set(0, 0, edge);
+        parts.sled.position.y = Math.abs(Math.sin(edge)) * 0.2;
       }
     }
 
@@ -776,7 +786,7 @@ export class Game {
     this.shadow.rotation.order = 'YXZ';
     this.shadow.rotation.set(terrainPitch, yaw, 0); // 影子也顺着坡面倾斜，避免半截埋进雪里
 
-    // —— 滑行特效：雪板划痕、转弯扬雪、火箭尾焰粒子、侧风雪雾 ——
+    // —— 滑行特效：雪橇划痕、转弯扬雪、火箭尾焰粒子、侧风雪雾 ——
     if (this.mode === 'slide' && !this.paused) {
       if (grounded && !r.falling && groundH === 0) {
         this.trail.push(this.track.toWorld(s, d, 0, this.tmp2), yaw);
@@ -811,6 +821,45 @@ export class Game {
     return { x: Math.cos(hd) * wind * 3, z: Math.sin(hd) * wind * 3 };
   }
 
+  /**
+   * 摆放提绳：滑行时从雪橇前端的提绳环连到右手，中间自然下垂；站在弹弓前时盘在板面前端。
+   * 绳子一头在雪橇上、一头在身体上，所以按整体（root）的坐标来算
+   */
+  updateRope() {
+    const parts = this.cat;
+    const { sled, rope, ropeSegs, arms, lean } = parts;
+    if (!rope) return;
+    rope.visible = true;
+    // 提绳环的位置（雪橇可能略有倾斜和抬升）
+    _ropeA.set(SLED.grip[0], SLED.grip[1], SLED.grip[2]).applyEuler(sled.rotation).add(sled.position);
+    if (this.mode === 'slide' || this.mode === 'over') {
+      // 右手的位置：手臂自身的姿态，再跟着上半身一起侧倾
+      _ropeB.set(0, -0.435, 0).applyEuler(arms[1].rotation).add(arms[1].position).applyEuler(lean.rotation).add(lean.position);
+      const sag = this.run.airborne ? 0.22 : 0.08; // 腾空时绳子松，垂得多
+      const n = ropeSegs.length;
+      for (let k = 0; k < n; k++) {
+        _ropeP.lerpVectors(_ropeA, _ropeB, k / n);
+        _ropeQ.lerpVectors(_ropeA, _ropeB, (k + 1) / n);
+        _ropeP.y -= Math.sin((Math.PI * k) / n) * sag;
+        _ropeQ.y -= Math.sin((Math.PI * (k + 1)) / n) * sag;
+        placeBetween(ropeSegs[k], _ropeP, _ropeQ);
+      }
+      return;
+    }
+    // 盘在板面前端：从提绳环出发，沿一个小圆绕一圈
+    const n = ropeSegs.length;
+    const coil = (f, out) =>
+      out.set(0.05 + Math.sin(f * Math.PI * 2) * 0.08, SLED.grip[1] + 0.02 + f * 0.02, -0.44 + Math.cos(f * Math.PI * 2) * 0.07)
+        .applyEuler(sled.rotation)
+        .add(sled.position);
+    _ropeP.copy(_ropeA);
+    for (let k = 0; k < n; k++) {
+      coil((k + 1) / n, _ropeQ);
+      placeBetween(ropeSegs[k], _ropeP, _ropeQ);
+      _ropeP.copy(_ropeQ);
+    }
+  }
+
   /** 更新弹弓绳子和瞄准虚线 */
   updateSling() {
     // 传说级弹弓：桩顶宝石缓缓旋转
@@ -823,7 +872,7 @@ export class Game {
     if (aiming) {
       // 绳子勾在猫背后
       const p = this.slingCatPos();
-      this.track.toWorld(p.s - 0.35, p.d, 0.75, pouch);
+      this.track.toWorld(p.s - 0.35, p.d, 1.0, pouch); // 挂在夹克背后
     } else {
       // 发射后绳子弹回并抖动
       const wob = Math.sin(this.run.t * 40) * Math.exp(-this.run.t * 4) * 0.6;
@@ -856,12 +905,12 @@ export class Game {
     if (this.mode === 'hub') {
       if (this.previewSpin) {
         // 商店预览：下半屏被商店面板挡住，所以把视线压低，让猫出现在屏幕上半部分
-        tr.toWorld(SLING.startS + 4.6, 0, 1.5, this.camPosTarget);
+        tr.toWorld(SLING.startS + 4.6, 0, 1.8, this.camPosTarget);
         tr.toWorld(SLING.startS, 0, -1.3, this.camLookTarget);
       } else {
         // 站在猫前方，回头看猫的脸
-        tr.toWorld(SLING.startS + 4.4, 1.1, 1.75, this.camPosTarget);
-        tr.toWorld(SLING.startS, -0.2, 0.95, this.camLookTarget);
+        tr.toWorld(SLING.startS + 4.4, 1.1, 2.0, this.camPosTarget);
+        tr.toWorld(SLING.startS, -0.2, 1.2, this.camLookTarget);
       }
       k = 3;
     } else if (this.mode === 'aim') {

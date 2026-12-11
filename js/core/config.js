@@ -60,7 +60,7 @@ export const ITEM_FX = {
 /** 四项永久升级的定义 */
 export const UPGRADES = {
   sling: { name: '弹弓', desc: '发射速度更快', max: 10, baseCost: 60, growth: 1.5 },
-  ski: { name: '雪板', desc: '更滑、极速更高', max: 10, baseCost: 60, growth: 1.5 },
+  ski: { name: '雪橇', desc: '更滑、极速更高', max: 10, baseCost: 60, growth: 1.5 },
   handling: { name: '操控', desc: '转向更灵敏', max: 10, baseCost: 50, growth: 1.5 },
   income: { name: '收入', desc: '金币倍率提升', max: 10, baseCost: 100, growth: 1.55 },
 };
@@ -125,37 +125,38 @@ export const ITEM_KEYS = ['rocket', 'shield', 'magnet'];
  *   body    主毛色；point 第二配色（暹罗猫是脸/耳/爪/尾的重点色，其它物种是斑纹/肚皮/四肢等）
  *   scarf   围巾颜色；acc 配饰（scarf=只戴围巾）；hat 帽子/耳罩颜色；stripes 山猫纹
  *   price 为金币价格；needStars 表示需要累计星星解锁（不能购买）
+ *   jacket / pants 滑雪服的颜色（夹克 / 长裤）；下摆、前襟、袖口统一是奶油色
  */
 export const CAT_SKINS = [
   // —— 暹罗猫系列（原有 6 款）——
-  { id: 'seal', name: '经典海豹色', species: 'siamese', body: 0xf3e5cc, point: 0x3b2a20, acc: 'scarf', scarf: 0xe53935, price: 0 },
-  { id: 'choco', name: '巧克力色', species: 'siamese', body: 0xf7eddc, point: 0x6e4630, acc: 'beanie', scarf: 0x43a047, hat: 0x7e57c2, price: 500 },
-  { id: 'blue', name: '蓝重点色', species: 'siamese', body: 0xeef1f5, point: 0x5d6b80, acc: 'goggles', scarf: 0x1e88e5, price: 900 },
-  { id: 'lynx', name: '山猫纹', species: 'siamese', body: 0xf1e2c6, point: 0x5a4535, acc: 'earmuffs', scarf: 0xff8f00, hat: 0xec407a, stripes: true, price: 1400 },
-  { id: 'santa', name: '圣诞猫', species: 'siamese', body: 0xf3e5cc, point: 0x3b2a20, acc: 'santa', scarf: 0x2e7d32, price: 2000 },
-  { id: 'champ', name: '冠军猫', species: 'siamese', body: 0xf3e5cc, point: 0x3b2a20, acc: 'helmet', scarf: 0xffc107, price: 0, needStars: 75 },
+  { id: 'seal', name: '经典海豹色', species: 'siamese', body: 0xf3e5cc, point: 0x3b2a20, acc: 'goggles', scarf: 0xe53935, jacket: 0x36b2ea, pants: 0x456580, price: 0 },
+  { id: 'choco', name: '巧克力色', species: 'siamese', body: 0xf7eddc, point: 0x6e4630, acc: 'beanie', scarf: 0x43a047, hat: 0x7e57c2, jacket: 0x7e57c2, pants: 0x37474f, price: 500 },
+  { id: 'blue', name: '蓝重点色', species: 'siamese', body: 0xeef1f5, point: 0x5d6b80, acc: 'goggles', scarf: 0x1e88e5, jacket: 0x26a69a, pants: 0x283593, price: 900 },
+  { id: 'lynx', name: '山猫纹', species: 'siamese', body: 0xf1e2c6, point: 0x5a4535, acc: 'earmuffs', scarf: 0xff8f00, hat: 0xec407a, stripes: true, jacket: 0xec407a, pants: 0x5d4037, price: 1400 },
+  { id: 'santa', name: '圣诞猫', species: 'siamese', body: 0xf3e5cc, point: 0x3b2a20, acc: 'santa', scarf: 0x2e7d32, jacket: 0xd32f2f, pants: 0x37474f, price: 2000 },
+  { id: 'champ', name: '冠军猫', species: 'siamese', body: 0xf3e5cc, point: 0x3b2a20, acc: 'helmet', scarf: 0xffc107, jacket: 0x37474f, pants: 0x263238, price: 0, needStars: 75 },
   // —— 新角色 ——
   // 橘猫：橙色 + 深橙条纹，胖一圈，戴蓝色毛线帽
-  { id: 'orange', name: '橘猫', species: 'tabby', body: 0xf5a34a, point: 0xc8621c, acc: 'beanie', scarf: 0x1e88e5, hat: 0x26c6da, price: 600 },
+  { id: 'orange', name: '橘猫', species: 'tabby', body: 0xf5a34a, point: 0xc8621c, acc: 'beanie', scarf: 0x1e88e5, hat: 0x26c6da, jacket: 0x26c6da, pants: 0x37474f, price: 600 },
   // 奶牛猫：白底黑斑 + 黑眼罩斑，戴护目镜
-  { id: 'cow', name: '奶牛猫', species: 'cowcat', body: 0xfafafa, point: 0x222222, acc: 'goggles', scarf: 0xe53935, price: 800 },
+  { id: 'cow', name: '奶牛猫', species: 'cowcat', body: 0xfafafa, point: 0x222222, acc: 'goggles', scarf: 0xe53935, jacket: 0x546e7a, pants: 0x263238, price: 800 },
   // 布偶猫：白色 + 浅灰褐重点色，长毛蓬松，蓝眼睛
-  { id: 'ragdoll', name: '布偶猫', species: 'ragdoll', body: 0xf8f4ee, point: 0xa48c78, acc: 'scarf', scarf: 0x7e57c2, price: 1100 },
+  { id: 'ragdoll', name: '布偶猫', species: 'ragdoll', body: 0xf8f4ee, point: 0xa48c78, acc: 'goggles', scarf: 0x7e57c2, jacket: 0xce93d8, pants: 0x5c6bc0, price: 1100 },
   // 柯基：橙白双色（point=白色），短腿大立耳
-  { id: 'corgi', name: '柯基', species: 'corgi', body: 0xec9a43, point: 0xfdf6ec, acc: 'scarf', scarf: 0x1e88e5, price: 1300 },
+  { id: 'corgi', name: '柯基', species: 'corgi', body: 0xec9a43, point: 0xfdf6ec, acc: 'scarf', scarf: 0x1e88e5, jacket: 0xffca28, pants: 0x3e2723, price: 1300 },
   // 小熊猫：红棕色（point=深棕四肢），红白环纹尾巴
-  { id: 'redpanda', name: '小熊猫', species: 'redpanda', body: 0xc4501b, point: 0x3a1f15, acc: 'scarf', scarf: 0x43a047, price: 1600 },
+  { id: 'redpanda', name: '小熊猫', species: 'redpanda', body: 0xc4501b, point: 0x3a1f15, acc: 'scarf', scarf: 0x43a047, jacket: 0x66bb6a, pants: 0x37474f, price: 1600 },
   // 兔子：白色（point=粉色内耳/鼻头），长竖耳
-  { id: 'bunny', name: '兔子', species: 'bunny', body: 0xfbf6f4, point: 0xf7b6c8, acc: 'scarf', scarf: 0xec407a, price: 1800 },
+  { id: 'bunny', name: '兔子', species: 'bunny', body: 0xfbf6f4, point: 0xf7b6c8, acc: 'scarf', scarf: 0xec407a, jacket: 0xf48fb1, pants: 0x7986cb, price: 1800 },
   // 仓鼠：金黄色（point=白肚皮），圆滚滚
-  { id: 'hamster', name: '仓鼠', species: 'hamster', body: 0xe9b04f, point: 0xfff6e6, acc: 'scarf', scarf: 0xe53935, price: 2100 },
+  { id: 'hamster', name: '仓鼠', species: 'hamster', body: 0xe9b04f, point: 0xfff6e6, acc: 'scarf', scarf: 0xe53935, jacket: 0xffa726, pants: 0x8d6e63, price: 2100 },
   // 小狐狸：橙色（point=黑耳尖黑爪），大蓬尾，戴护目镜
-  { id: 'fox', name: '小狐狸', species: 'fox', body: 0xef7d2b, point: 0x2b2622, acc: 'goggles', scarf: 0x00897b, price: 2500 },
+  { id: 'fox', name: '小狐狸', species: 'fox', body: 0xef7d2b, point: 0x2b2622, acc: 'goggles', scarf: 0x00897b, jacket: 0x1565c0, pants: 0x263238, price: 2500 },
   // 香菇仔：游戏吉祥物（body=米白身体，point=深棕伞盖）
-  { id: 'mushroom', name: '香菇仔', species: 'mushroom', body: 0xfff1dc, point: 0x7a4a2e, acc: 'scarf', scarf: 0xe53935, price: 3000 },
+  { id: 'mushroom', name: '香菇仔', species: 'mushroom', body: 0xfff1dc, point: 0x7a4a2e, acc: 'scarf', scarf: 0xe53935, jacket: 0xffb300, pants: 0x5d4037, price: 3000 },
 ];
 
-/** 雪板外观 */
+/** 雪橇外观 */
 export const SKI_SKINS = [
   { id: 'wood', name: '原木', color: 0xb5793f, pattern: 'wood', price: 0 },
   { id: 'red', name: '红色竞速', color: 0xe53935, pattern: 'stripe', price: 400 },

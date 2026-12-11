@@ -3,7 +3,7 @@
 [中文说明](README.md)
 
 A 3D skiing mini game: pull the slingshot, launch a Siamese cat, and ride to the finish line.
-90 levels, upgrades, items, 15 characters, ski skins, daily sign-in and tasks, star ratings.
+90 levels, upgrades, items, 15 characters, sled looks, daily sign-in and tasks, star ratings.
 
 **One code base, three platforms:**
 

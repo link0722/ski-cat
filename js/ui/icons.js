@@ -1,5 +1,5 @@
 // =============================================================
-// icons.js —— 用画布画的小图标：升级卡片上的图标、雪板小图
+// icons.js —— 用画布画的小图标：升级卡片上的图标、雪橇小图
 // 原来这些是内联 SVG 和 CSS 画出来的；换成画布版，小游戏里也能用。
 // 角色（猫）的头像不走这里：那是 3D 模型渲染出来的小图，见 game.thumb。
 // =============================================================
@@ -71,17 +71,37 @@ export function slingIcon(ctx, cx, cy, size, t) {
 /** 弹弓以外三项升级的图标（图标底色见 upgradeIcon） */
 const UPG_ICON = {
   ski: (c) => {
-    c.save();
-    c.rotate((-30 * Math.PI) / 180);
-    roundRect(c, 14, 4, 6, 40, 3);
-    c.fillStyle = '#1e88e5';
+    // 雪橇（侧面）：前端翘起的滑刀，上面用两根支柱架着木板条
+    c.beginPath();
+    c.moveTo(6, 31);
+    c.lineTo(31, 31);
+    c.quadraticCurveTo(41, 31, 42, 20);
+    c.strokeStyle = '#546e7a';
+    c.lineWidth = 7;
+    c.stroke();
+    c.strokeStyle = '#cfd8dc';
+    c.lineWidth = 3.5;
+    c.stroke();
+    c.strokeStyle = '#546e7a';
+    c.lineWidth = 4;
+    c.beginPath();
+    c.moveTo(16, 22);
+    c.lineTo(16, 31);
+    c.moveTo(32, 22);
+    c.lineTo(32, 31);
+    c.stroke();
+    roundRect(c, 12, 14, 26, 9, 3.5);
+    c.fillStyle = '#d7a86e';
     c.fill();
-    roundRect(c, 28, 4, 6, 40, 3);
-    c.fill();
-    roundRect(c, 12, 22, 24, 5, 2);
-    c.fillStyle = '#263238';
-    c.fill();
-    c.restore();
+    c.strokeStyle = '#a0723c';
+    c.lineWidth = 2.5;
+    c.stroke();
+    c.lineWidth = 1.5;
+    c.strokeStyle = '#b98a50';
+    c.beginPath();
+    c.moveTo(15, 18.5);
+    c.lineTo(35, 18.5);
+    c.stroke();
   },
   handling: (c) => {
     c.strokeStyle = '#43a047';
@@ -120,27 +140,28 @@ export function upgradeIcon(ctx, k, cx, cy, size, tier) {
 }
 
 /**
- * 雪板小图：两块斜放的雪板，图案随外观而变（对应原来 CSS 里的 .sw-ski）
+ * 雪橇板面小图：画两条斜放的木板条，图案随外观而变（对应原来 CSS 里的 .sw-ski）
  * @param {object} s config.SKI_SKINS 的一项
  */
 export function skiSwatch(ctx, cx, cy, size, s) {
   const k = size / 58;
   const base = hex(s.color);
   ctx.save();
+  // 把原点放到方格正中：下面两条木板条的坐标都以 58×58 方格的中心为原点
   ctx.translate(cx, cy);
   ctx.scale(k, k);
   ctx.rotate((-20 * Math.PI) / 180);
-  for (const left of [16, 32]) {
+  for (const left of [-13, 3]) {
     ctx.save();
-    roundRect(ctx, left, 4, 12, 50, 5);
-    ctx.fillStyle = 'rgba(0, 0, 0, .2)';
-    ctx.fillRect(left - 1, 7, 14, 50); // 底下的一层淡影
+    roundRect(ctx, left, -25, 12, 50, 5);
+    ctx.fillStyle = 'rgba(0, 0, 0, .2)'; // 底下的一层淡影
+    ctx.fillRect(left - 1, -22, 14, 50);
     ctx.clip();
     if (s.pattern === 'wood') {
       ctx.fillStyle = base;
-      ctx.fillRect(left, 0, 12, 60);
+      ctx.fillRect(left, -30, 12, 60);
       ctx.fillStyle = '#9a6233';
-      for (let x = left + 3; x < left + 12; x += 5) ctx.fillRect(x, 0, 2, 60);
+      for (let x = left + 3; x < left + 12; x += 5) ctx.fillRect(x, -30, 2, 60);
     } else if (s.pattern === 'stripe') {
       const g = ctx.createLinearGradient(left, 0, left + 12, 0);
       g.addColorStop(0.35, base);
@@ -148,34 +169,34 @@ export function skiSwatch(ctx, cx, cy, size, s) {
       g.addColorStop(0.65, '#ffffff');
       g.addColorStop(0.65, base);
       ctx.fillStyle = g;
-      ctx.fillRect(left, 0, 12, 60);
+      ctx.fillRect(left, -30, 12, 60);
     } else if (s.pattern === 'fish') {
       ctx.fillStyle = base;
-      ctx.fillRect(left, 0, 12, 60);
+      ctx.fillRect(left, -30, 12, 60);
       ctx.fillStyle = '#ffffff';
-      for (let y = 6; y < 60; y += 8) ctx.fillRect(left, y, 12, 2);
+      for (let y = -24; y < 30; y += 8) ctx.fillRect(left, y, 12, 2);
     } else if (s.pattern === 'rainbow') {
       const cols = ['#ef5350', '#ffa726', '#ffee58', '#66bb6a', '#42a5f5', '#7e57c2'];
-      const g = ctx.createLinearGradient(0, 0, 0, 60);
+      const g = ctx.createLinearGradient(0, -30, 0, 30);
       cols.forEach((col, i) => g.addColorStop(i / (cols.length - 1), col));
       ctx.fillStyle = g;
-      ctx.fillRect(left, 0, 12, 60);
+      ctx.fillRect(left, -30, 12, 60);
     } else if (s.pattern === 'ice') {
-      const g = ctx.createLinearGradient(0, 0, 0, 60);
-      g.addColorStop(0, '#e0f7fa');
-      g.addColorStop(1, '#80deea');
+      const g = ctx.createLinearGradient(0, -30, 0, 30);
+      g.addColorStop(0, '#d9f3f8');
+      g.addColorStop(1, '#6fd3e2');
       ctx.fillStyle = g;
-      ctx.fillRect(left, 0, 12, 60);
+      ctx.fillRect(left, -30, 12, 60);
     } else if (s.pattern === 'gold') {
       const g = ctx.createLinearGradient(left, 0, left + 12, 0);
       g.addColorStop(0, '#ffb300');
       g.addColorStop(0.5, '#fff59d');
       g.addColorStop(1, '#ffb300');
       ctx.fillStyle = g;
-      ctx.fillRect(left, 0, 12, 60);
+      ctx.fillRect(left, -30, 12, 60);
     } else {
       ctx.fillStyle = base;
-      ctx.fillRect(left, 0, 12, 60);
+      ctx.fillRect(left, -30, 12, 60);
     }
     ctx.restore();
   }

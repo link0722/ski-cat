@@ -116,28 +116,66 @@ function skiTexture(skin) {
   return tex;
 }
 
+/** 滑雪服里不通用的颜色：靴子、手套、提绳，以及角色没指定服装颜色时的缺省值 */
+const BOOTS = 0x4e342e;
+const GLOVES = 0x6d4c41;
+const ROPE = 0xc8a26a;
+const DEFAULT_OUTFIT = { jacket: 0xff8a65, pants: 0x456580, trim: 0xf5e8dc };
+
+/** 雪橇的几个尺寸（所有角色共用）；game.js 摆提绳时要用到提绳环的位置 */
+export const SLED = {
+  width: 0.17, // 两根滑刀离中心线的距离
+  deckY: 0.09, // 板面高度
+  padY: 0.11, // 脚垫高度（靴底踩在这里）
+  grip: [0, 0.125, -0.6], // 提绳环的位置（板面前端）
+};
+
 /**
- * 创建一块雪板（板头微微上翘）
- * @param {object} skin 雪板外观
+ * 创建复古木底雪橇：两根精钢滑刀（前端上翘）+ 三根横木 + 木条拼成的板面 + 脚垫 + 前端的提绳环。
+ * 角色站在上面滑行；板面木条的图案跟着雪板外观走，商店里买的“雪板外观”就是板面的图案。
+ * @param {object} skin 雪板外观（config.SKI_SKINS 的一项）
+ * @returns {THREE.Group} 整架雪橇（滑刀贴地，y=0；前方是 -z）
  */
-function createSki(skin) {
-  const g = new THREE.Group();
-  const tex = skiTexture(skin);
+function createSled(skin) {
+  const group = new THREE.Group();
+  const steel = flatMat(0xb0bec5);
+  const wood = flatMat(0x6d4c41);
+
+  // —— 滑刀：一根细长的方条，前端（-z）翘起来 ——
+  for (const side of [-1, 1]) {
+    const runner = new THREE.Group();
+    runner.position.x = side * SLED.width;
+    runner.add(mk(new THREE.BoxGeometry(0.03, 0.03, 1.05), steel, [0, 0.015, -0.08]));
+    const tip = mk(new THREE.BoxGeometry(0.03, 0.03, 0.2), steel, [0, 0.093, -0.667]); // 后端刚好接上滑刀前端
+    tip.rotation.x = 0.9; // 翘头
+    runner.add(tip);
+    group.add(runner);
+  }
+
+  // —— 横木：把两根滑刀连起来，上面架板面 ——
+  for (const z of [-0.42, -0.08, 0.3]) group.add(mk(new THREE.BoxGeometry(0.4, 0.035, 0.05), wood, [0, 0.045, z]));
+
+  // —— 板面：三根木条并排，图案用的是雪板外观的贴图 ——
   const extra = skin.pattern === 'gold' || skin.pattern === 'ice' ? { emissive: skin.color, emissiveIntensity: 0.25 } : {};
-  const mat = new THREE.MeshLambertMaterial({ map: tex, ...extra });
-  const body = mk(new THREE.BoxGeometry(0.15, 0.04, 1.5), mat, [0, 0.02, 0.05]);
-  const tip = mk(new THREE.BoxGeometry(0.15, 0.04, 0.28), mat, [0, 0.08, -0.79]);
-  tip.rotation.x = 0.55; // 板头上翘
-  g.add(body, tip);
-  // 固定器（黑色小方块）
-  g.add(mk(new THREE.BoxGeometry(0.17, 0.06, 0.26), flatMat(0x263238), [0, 0.06, 0.02]));
-  return g;
+  const plankMat = new THREE.MeshLambertMaterial({ map: skiTexture(skin), ...extra });
+  const plankGeo = new THREE.BoxGeometry(0.085, 0.025, 0.98);
+  for (const x of [-0.095, 0, 0.095]) group.add(mk(plankGeo, plankMat, [x, SLED.deckY - 0.0125, -0.05]));
+
+  // —— 脚垫：两块深色橡胶垫，靴子踩在上面 ——
+  for (const x of [-0.15, 0.15]) group.add(mk(new THREE.BoxGeometry(0.16, 0.02, 0.3), flatMat(0x263238), [x, SLED.padY - 0.01, 0.02]));
+
+  // —— 提绳环：板面前端一个平放的小木环，提绳从这里连到手上 ——
+  const ring = mk(new THREE.TorusGeometry(0.045, 0.013, 5, 10), wood, [0, SLED.grip[1], SLED.grip[2]]);
+  ring.rotation.x = PI / 2;
+  group.add(ring);
+  group.add(mk(new THREE.BoxGeometry(0.02, 0.012, 0.07), wood, [0, SLED.grip[1] - 0.005, -0.55]));
+  return group;
 }
 
 // =============================================================
 // 角色（多物种）构建
-// 结构：公共骨架（雪板、腿、躯干、手臂+雪杖、围巾、道具特效）
-//      + 物种定义（头部、耳朵、脸、尾巴、花纹、体型比例）
+// 结构：公共骨架（雪橇、靴子和裤腿、夹克、手臂、围巾、提绳、道具特效）
+//      + 物种定义（头部、耳朵、脸、尾巴、体型比例）
 // =============================================================
 
 /** 常用颜色：白色毛、粉色（内耳/鼻头/腮红） */
@@ -146,23 +184,18 @@ const PINK = 0xf8bbd0;
 const PI = Math.PI;
 
 /**
- * 默认体型参数（就是暹罗猫的体型，暹罗猫外观必须保持原样）
- * 所有 y 坐标都以暹罗猫为基准，再整体减去 dy（短腿物种上半身下移）。
- * scarfR / armX 为 null 时，按躯干椭球在对应高度的半径自动计算。
+ * 默认体型参数（猫科动物共用的体型，各个物种可以用 shape 覆盖其中任意一项）
+ * 所有 y 坐标都从雪橇板面往上量；短腿物种把 dy 设成正数，腿变短、上半身随之下移。
  */
 const BASE_SHAPE = {
-  dy: 0, // 上半身整体下移量（短腿物种用）
-  legLen: 0.36, // 腿长
-  legR: [0.075, 0.09], // 腿的上/下半径
-  torsoR: 0.33, // 躯干球半径
-  torsoScale: [1, 1.18, 0.92], // 躯干椭球缩放
-  chestR: 0.22, // 胸口浅色块半径
-  chestScale: [1, 1.2, 0.6], // 胸口浅色块缩放
-  armX: null, // 手臂挂点的 x（null=自动）
-  scarfR: null, // 围巾半径（null=自动）
+  dy: 0, // 短腿物种：腿短多少
+  build: 1, // 体型粗细（胖一点的物种大于 1）
+  legX: 0.14, // 两腿间距的一半
+  legLen: 0.42, // 裤腿长
+  torsoH: 0.52, // 夹克高
+  tailZ: 0.17, // 尾巴根部的 z
+  flameZ: 0.24, // 火箭筒的 z
   headLift: 0, // 头部额外抬高
-  tailZ: 0.3, // 尾巴根部的 z
-  flameZ: 0.42, // 火箭筒的 z
   accFit: null, // 配饰适配：{ s: 缩放, y: 上下偏移 }，null=原样
 };
 
@@ -354,18 +387,16 @@ function earGroup(head, pos, rz, rx = 0) {
 
 /**
  * 物种定义表
- * 每个物种可以提供：
- *  - shape：覆盖 BASE_SHAPE 的体型参数
- *  - colors(skin)：覆盖默认配色（腿、爪、手臂、手、肚皮等）
- *  - torso(lean, ctx)：自定义躯干（不提供则用默认椭球躯干 + 胸口浅色）
- *  - decorate(lean, ctx)：躯干上的额外花纹/毛球
+ * 身材是所有物种共用的一副（都穿着滑雪服，见 createCat），
+ * 每个物种只定义自己的特征，可以提供：
+ *  - shape：覆盖 BASE_SHAPE 的体型参数（腿的长短、体型粗细、头和配饰的微调）
  *  - head(head, ctx)：头部（必需）
  *  - tail(tail, ctx)：尾巴，返回 tailSegs 数组（不提供 = 没有尾巴）
+ * 毛色取自 skin（config.CAT_SKINS），滑雪服的颜色也在那里（jacket / pants）
  */
 const SPECIES = {
-  // —— 暹罗猫：原版造型，一点都不能改 ——
+  // —— 暹罗猫：默认造型（霜爪）——
   siamese: {
-    shape: { armX: 0.3, scarfR: 0.23 },
     /** 暹罗猫头：奶油色头 + 深色面罩 + 蓝眼睛 + 深色耳朵 + 胡须 */
     head(head, ctx) {
       const { S, C } = ctx;
@@ -387,16 +418,9 @@ const SPECIES = {
     },
   },
 
-  // —— 橘猫：橙色 + 深橙条纹，胖一圈，白手套白口鼻 ——
+  // —— 橘猫：圆脸胖一圈，白色口鼻 ——
   tabby: {
-    shape: { torsoR: 0.34, torsoScale: [1.12, 1.12, 1.06], chestR: 0.23, tailZ: 0.34, flameZ: 0.47, accFit: { s: 1.05, y: 0 } },
-    colors: () => ({ belly: 0xfff3e0, paw: 0xfff3e0, hand: 0xfff3e0 }),
-    /** 背上三道横向条纹 */
-    decorate(lean, ctx) {
-      const { sh, C } = ctx;
-      [0.28, 0.42, 0.56].forEach((t) => spherePatch(lean, ctx, C.point, sh.torsoR, [0, ctx.torsoY, 0.02], sh.torsoScale, [0.05, 0.9, t, 0.06]));
-    },
-    /** 橘猫头：圆脸 + 白口鼻 + 额头 M 字纹 + 脸颊条纹 + 黄绿眼 */
+    shape: { build: 1.1, accFit: { s: 1.05, y: 0 } }, // 胖一圈    /** 橘猫头：圆脸 + 白口鼻 + 额头 M 字纹 + 脸颊条纹 + 黄绿眼 */
     head(head, ctx) {
       const { S, G, C } = ctx;
       const cream = flatMat(0xfff3e0);
@@ -435,24 +459,7 @@ const SPECIES = {
   },
 
   // —— 奶牛猫：白底黑斑，一只眼睛有黑色眼罩斑 ——
-  cowcat: {
-    shape: { armX: 0.3, scarfR: 0.23 },
-    colors: () => ({ belly: FUR_WHITE, paw: FUR_WHITE, hand: FUR_WHITE }),
-    /** 身上的黑色椭圆斑块：后背两块（一大一小）+ 左侧一块 + 右肩一块 */
-    decorate(lean, ctx) {
-      const { sh, C } = ctx;
-      const black = flatMat(C.point);
-      const center = [0, ctx.torsoY, 0.02];
-      const radii = sh.torsoScale.map((s) => s * sh.torsoR); // 躯干椭球三个方向的半径
-      // [theta(π), phi(π), 斑块半径, 横向拉伸]
-      [
-        [0.35, 0.68, 0.17, 1.3],
-        [0.62, 0.45, 0.1, 1.1],
-        [0.62, 0.12, 0.13, 1.2],
-        [0.28, 1.12, 0.09, 1.0],
-      ].forEach(([th, ph, r, sx]) => surfaceSpot(lean, ctx, black, center, radii, th, ph, r, [sx, 1, 0.3]));
-    },
-    /** 奶牛猫头：白头 + 左上头顶黑斑 + 右眼黑眼罩 + 金色眼睛 + 小黑胡子斑 */
+  cowcat: {    /** 奶牛猫头：白头 + 左上头顶黑斑 + 右眼黑眼罩 + 金色眼睛 + 小黑胡子斑 */
     head(head, ctx) {
       const { S, C } = ctx;
       const black = flatMat(C.point);
@@ -479,18 +486,9 @@ const SPECIES = {
     },
   },
 
-  // —— 布偶猫：长毛蓬松，白色 + 浅灰褐重点色，蓝眼睛，蓬松大尾巴 ——
+  // —— 布偶猫：白色 + 浅灰褐重点色，蓝眼睛，蓬松大尾巴 ——
   ragdoll: {
-    shape: { torsoR: 0.34, torsoScale: [1.05, 1.15, 0.98], chestR: 0.24, headLift: 0.01, accFit: { s: 1.06, y: 0 } },
-    colors: () => ({ belly: FUR_WHITE, paw: FUR_WHITE, hand: FUR_WHITE }),
-    /** 胸前蓬松的白色毛领（藏在围巾下方的两团）+ 身体两侧的毛团 */
-    decorate(lean, ctx) {
-      const { S, C, torsoY } = ctx;
-      const white = flatMat(FUR_WHITE);
-      [[-0.1, 0.18, -0.22], [0.1, 0.18, -0.22]].forEach(([x, y, z]) => lean.add(mk(S(0.12, 8, 6), white, [x, torsoY + y, z])));
-      [-1, 1].forEach((side) => lean.add(mk(S(0.12, 8, 6), flatMat(C.body), [side * 0.3, torsoY - 0.1, 0.05], [0.8, 1, 0.9])));
-    },
-    /** 布偶猫头：大圆头 + 蓬松腮毛 + 重点色面罩 + 白色倒 V + 大蓝眼 */
+    shape: { headLift: 0.01, accFit: { s: 1.06, y: 0 } },    /** 布偶猫头：大圆头 + 蓬松腮毛 + 重点色面罩 + 白色倒 V + 大蓝眼 */
     head(head, ctx) {
       const { S, C } = ctx;
       const hs = [1.12, 0.97, 1.02];
@@ -519,8 +517,7 @@ const SPECIES = {
 
   // —— 柯基：橙白双色，大立耳，短腿，小短尾，伸舌头 ——
   corgi: {
-    shape: { dy: 0.16, legLen: 0.2, legR: [0.08, 0.095], torsoR: 0.34, torsoScale: [1.08, 1.06, 1.0], tailZ: 0.33, flameZ: 0.45 },
-    colors: (skin) => ({ belly: skin.point, paw: skin.point, hand: skin.point }),
+    shape: { dy: 0.14 }, // 小短腿
     /** 柯基头：橙色头 + 白色鼻梁条 + 白色长嘴 + 黑鼻头 + 粉舌头 + 大立耳 */
     head(head, ctx) {
       const { S, G, C } = ctx;
@@ -551,10 +548,9 @@ const SPECIES = {
     },
   },
 
-  // —— 小熊猫：红棕色，白脸颊白耳缘，深色四肢，红白相间的粗环纹尾巴 ——
+  // —— 小熊猫：红棕色，白脸颊白耳缘，红白相间的粗环纹尾巴 ——
   redpanda: {
-    shape: { torsoScale: [1.04, 1.16, 0.95], tailZ: 0.31 },
-    colors: (skin) => ({ belly: skin.point, leg: skin.point, paw: skin.point, arm: skin.point, hand: skin.point }),
+    shape: { build: 1.06 },
     /** 小熊猫头：宽脸 + 白脸颊 + 白口鼻 + 白眉点 + 泪痕 + 白边圆耳 */
     head(head, ctx) {
       const { S, G, C } = ctx;
@@ -586,8 +582,7 @@ const SPECIES = {
 
   // —— 兔子：白色，长竖耳 + 粉内耳，豆豆眼，腮红，门牙，圆球尾巴 ——
   bunny: {
-    shape: { dy: 0.06, legLen: 0.3, torsoR: 0.32, torsoScale: [1.02, 1.12, 0.95] },
-    colors: (skin) => ({ belly: FUR_WHITE, paw: skin.body, hand: skin.body }),
+    shape: { dy: 0.04 },
     /** 兔子头：圆头 + 鼓鼓的嘴边 + 腮红 + 粉鼻头 + 门牙 + 一竖一歪的长耳朵 */
     head(head, ctx) {
       const { S, G, C } = ctx;
@@ -614,10 +609,9 @@ const SPECIES = {
     },
   },
 
-  // —— 仓鼠：金黄 + 白肚皮，圆滚滚，小圆耳，鼓腮帮，粉爪子 ——
+  // —— 仓鼠：金黄 + 白色下半脸，圆滚滚，小圆耳，鼓腮帮 ——
   hamster: {
-    shape: { dy: 0.1, legLen: 0.24, torsoR: 0.36, torsoScale: [1.15, 1.08, 1.08], chestR: 0.26, headLift: 0.02, tailZ: 0.38, flameZ: 0.5, accFit: { s: 1.08, y: 0 } },
-    colors: (skin) => ({ belly: skin.point, paw: 0xf8bbd0, hand: 0xf8bbd0 }),
+    shape: { dy: 0.1, build: 1.16, headLift: 0.02, accFit: { s: 1.08, y: 0 } },
     /** 仓鼠头：大圆头 + 白色下半脸 + 鼓鼓的腮帮子 + 小黑豆眼 + 小圆耳 */
     head(head, ctx) {
       const { S, C } = ctx;
@@ -640,10 +634,9 @@ const SPECIES = {
     },
   },
 
-  // —— 小狐狸：橙色，白嘴尖白胸，黑耳尖黑爪，大蓬尾 + 白尾尖 ——
+  // —— 小狐狸：橙色，白嘴尖，黑耳尖，大蓬尾 + 白尾尖 ——
   fox: {
-    shape: { torsoR: 0.32, tailZ: 0.3, accFit: { s: 1, y: 0.035 } }, // 狐狸头矮一点，护目镜上移避免压住眼睛
-    colors: (skin) => ({ belly: 0xfffaf2, leg: skin.point, paw: skin.point, hand: skin.point }),
+    shape: { accFit: { s: 1, y: 0.035 } }, // 狐狸头矮一点，护目镜上移避免压住眼睛
     /** 狐狸头：尖嘴 + 白脸颊白下巴 + 琥珀色竖瞳 + 大尖耳（黑耳尖、白内耳） */
     head(head, ctx) {
       const { S, G, C } = ctx;
@@ -677,16 +670,9 @@ const SPECIES = {
     },
   },
 
-  // —— 香菇仔：原创吉祥物。大香菇伞盖头 + 米白圆脸 + 菌柄身体，没有尾巴 ——
+  // —— 香菇仔：原创吉祥物。大香菇伞盖头 + 米白圆脸，没有尾巴 ——
   mushroom: {
-    shape: { dy: 0.08, legLen: 0.26, armX: 0.27, scarfR: 0.25, headLift: 0.02, tailZ: 0.28 },
-    colors: (skin) => ({ leg: skin.body, paw: 0x6d4c41, arm: skin.body, hand: skin.body }),
-    /** 菌柄身体：上细下粗的米白圆柱 */
-    torso(lean, ctx) {
-      const { G, C, torsoY } = ctx;
-      lean.add(mk(G('Cylinder', 0.22, 0.28, 0.62, 10), flatMat(C.body), [0, torsoY - 0.02, 0.02]));
-    },
-    /** 香菇头：米白圆脸（豆豆眼、腮红、微笑）+ 深棕伞盖（菌褶、圆边、浅色斑点） */
+    shape: { dy: 0.08 },    /** 香菇头：米白圆脸（豆豆眼、腮红、微笑）+ 深棕伞盖（菌褶、圆边、浅色斑点） */
     head(head, ctx) {
       const { S, G, C } = ctx;
       // —— 圆脸 ——
@@ -730,111 +716,121 @@ const SPECIES = {
 };
 
 /**
- * 创建滑雪角色（带双板、雪杖、围巾和配饰）
- * 根据 skin.species 选择物种（缺省为暹罗猫）。角色的“前方”是局部 -z 方向，脚底在 y=0。
- * 节点结构：root ├─ lean（腿、身体、手臂、头、尾巴、围巾、火箭）
- *                ├─ skis（左右雪板，不随 lean 侧倾，避免转弯时雪板插进雪里）
+ * 创建滑雪角色：穿着滑雪服、围着围巾，站在一架复古木底雪橇上，右手牵着提绳
+ * 根据 skin.species 选择物种（缺省为暹罗猫）。角色的“前方”是局部 -z 方向，滑刀贴地（y=0）。
+ * 节点结构：root ├─ lean（靴子、裤腿、夹克、手臂、头、尾巴、围巾、火箭）
+ *                ├─ sled（雪橇，不随 lean 侧倾，避免转弯时滑刀插进雪里）
+ *                ├─ rope（提绳：一头在雪橇上、一头在右手上，所以直接挂在 root 下）
  *                ├─ shield、magnetRing
+ * 所有物种共用一副身材（见 BASE_SHAPE），各自保留头、耳朵、脸、尾巴和配饰。
  * @param {object} skin 角色外观（config.CAT_SKINS 的一项）
- * @param {object} skiSkin 雪板外观（config.SKI_SKINS 的一项）
+ * @param {object} skiSkin 雪板外观（config.SKI_SKINS 的一项，决定雪橇板面的图案）
  * @returns {{root:THREE.Group, lean:THREE.Group, parts:object}}
  */
 export function createCat(skin, skiSkin) {
   const spec = SPECIES[skin.species] || SPECIES.siamese;
   const root = new THREE.Group(); // 根节点：位置 + 朝向
   const lean = new THREE.Group(); // 倾斜节点：转弯时侧身、踉跄时摇晃
-  const skis = new THREE.Group(); // 雪板节点：与 lean 平级，始终贴地
-  root.add(lean, skis);
+  const sled = new THREE.Group(); // 雪橇节点：与 lean 平级，始终贴地
+  root.add(lean, sled);
 
   // —— 构建上下文：体型、配色、几何体缓存 ——
   const sh = { ...BASE_SHAPE, ...(spec.shape || {}) };
   const C = {
     body: skin.body, // 主毛色
     point: skin.point, // 第二配色（重点色/斑纹色）
-    belly: 0xfff8ec, // 胸口浅色
-    leg: skin.body, // 腿
-    paw: skin.point, // 脚爪
-    arm: skin.body, // 手臂
-    hand: skin.point, // 手爪
-    ...(spec.colors ? spec.colors(skin) : {}),
+    jacket: skin.jacket ?? DEFAULT_OUTFIT.jacket, // 夹克
+    pants: skin.pants ?? DEFAULT_OUTFIT.pants, // 裤子
+    trim: skin.trim ?? DEFAULT_OUTFIT.trim, // 夹克的下摆、前襟、袖口
   };
   const { G, S } = makeGeoKit();
-  const torsoY = 0.66 - sh.dy; // 躯干中心高度
-  // 躯干椭球在“躯干中心以上 h 处”的水平半径，用来自动算手臂挂点和围巾大小
-  const rxAt = (h) => sh.torsoR * sh.torsoScale[0] * Math.sqrt(Math.max(0, 1 - (h / (sh.torsoR * sh.torsoScale[1])) ** 2));
-  if (sh.armX == null) sh.armX = rxAt(0.2) + 0.017;
-  if (sh.scarfR == null) sh.scarfR = rxAt(0.27);
-  const ctx = { skin, sh, C, G, S, torsoY };
+  const g = sh.build; // 体型粗细
+  const ctx = { skin, sh, C, G, S };
 
-  // —— 雪板（挂在 skis 下，固定器位置 x=±0.17） ——
-  const skiL = createSki(skiSkin);
-  const skiR = createSki(skiSkin);
-  skiL.position.x = -0.17;
-  skiR.position.x = 0.17;
-  skis.add(skiL, skiR);
+  // —— 雪橇 ——
+  sled.add(createSled(skiSkin));
 
-  // —— 腿 + 脚爪（仍在 lean 里） ——
-  const legY = 0.09 + sh.legLen / 2; // 腿的中心高度：底部固定在 0.09
-  const legGeo = G('Cylinder', sh.legR[0], sh.legR[1], sh.legLen, 7);
-  [-0.17, 0.17].forEach((x) => {
-    lean.add(mk(legGeo, flatMat(C.leg), [x, legY, 0.02]));
-    lean.add(mk(S(0.1, 8, 6), flatMat(C.paw), [x, 0.1, -0.04], [1, 0.7, 1.4]));
-    // 山猫纹皮肤：腿上一道深色环纹
-    if (skin.stripes) lean.add(mk(G('Cylinder', 0.082, 0.082, 0.05, 7), flatMat(C.point), [x, legY + 0.05, 0.02]));
-  });
+  // —— 各部位的高度：从雪橇板面一路往上量，短腿物种只会让裤腿变短 ——
+  const legLen = sh.legLen - sh.dy; // 裤腿长
+  const legBottom = SLED.padY + 0.09; // 裤腿下沿
+  const hipY = legBottom + legLen + 0.02; // 裤腰
+  const jacketBottom = hipY - 0.11; // 夹克下摆盖住裤腰
+  const jacketY = jacketBottom + sh.torsoH / 2; // 夹克中点
+  const shoulderY = jacketBottom + sh.torsoH; // 肩线
+  const headY = shoulderY + 0.31; // 头部中心（各物种的头都是半径 0.28 左右的球）
+  const pantsMat = flatMat(C.pants);
+  const jacketMat = flatMat(C.jacket);
+  const trimMat = flatMat(C.trim);
 
-  // —— 躯干 ——
-  if (spec.torso) {
-    spec.torso(lean, ctx);
-  } else {
-    lean.add(mk(S(sh.torsoR, 12, 9), flatMat(C.body), [0, torsoY, 0.02], sh.torsoScale));
-    // 胸口浅色块：贴在躯干正面（躯干越厚越往前放）
-    const chestZ = 0.02 - sh.torsoR * sh.torsoScale[2] + 0.1036;
-    lean.add(mk(S(sh.chestR, 10, 8), flatMat(C.belly), [0, torsoY + 0.02, chestZ], sh.chestScale));
+  // —— 腿：圆头靴 + 裤腿 ——
+  const bootMat = flatMat(BOOTS);
+  const soleMat = flatMat(0x263238);
+  const legGeo = G('Cylinder', 0.085, 0.078, legLen + 0.04, 8);
+  for (const side of [-1, 1]) {
+    const x = side * sh.legX * g;
+    lean.add(mk(legGeo, pantsMat, [x, legBottom + legLen / 2, 0.01], [g, 1, g]));
+    // 靴子：深棕色的圆头靴、脚尖朝前，下面一层深色鞋底
+    lean.add(mk(S(0.1, 8, 6), bootMat, [x, SLED.padY + 0.068, -0.01], [0.95 * g, 0.62, 1.45]));
+    lean.add(mk(G('Box', 0.19, 0.025, 0.29), soleMat, [x, SLED.padY + 0.014, -0.01], [g, 1, 1]));
   }
-  if (spec.decorate) spec.decorate(lean, ctx);
 
-  // —— 手臂 + 雪杖 ——
-  const armGeo = G('Cylinder', 0.06, 0.07, 0.36, 6);
+  // —— 裤腰 ——
+  lean.add(mk(G('Cylinder', 0.185, 0.195, 0.14, 10), pantsMat, [0, hipY - 0.02, 0], [g, 1, 0.85 * g]));
+
+  // —— 夹克：上宽下略窄的圆柱（前后压扁一点）+ 圆润的肩膀 ——
+  lean.add(mk(G('Cylinder', 0.235, 0.215, sh.torsoH, 10), jacketMat, [0, jacketY, 0], [g, 1, 0.84 * g]));
+  lean.add(mk(S(0.235, 12, 8), jacketMat, [0, shoulderY - 0.01, 0], [1.03 * g, 0.55, 0.86 * g]));
+  // 下摆一圈奶油色的滚边
+  lean.add(mk(G('Cylinder', 0.222, 0.222, 0.035, 10), trimMat, [0, jacketBottom + 0.018, 0], [g, 1, 0.84 * g]));
+  // 前襟：一条竖着的滚边，旁边一排横着的小扣子
+  const frontZ = -0.215 * 0.84 * g - 0.006; // 夹克正面
+  lean.add(mk(G('Box', 0.05, sh.torsoH - 0.08, 0.02), trimMat, [0, jacketY - 0.01, frontZ]));
+  for (const y of [0.12, 0.24, 0.36]) {
+    const button = mk(G('Cylinder', 0.014, 0.014, 0.075, 6), bootMat, [0.045, shoulderY - y, frontZ - 0.008]);
+    button.rotation.z = PI / 2;
+    lean.add(button);
+  }
+
+  // —— 手臂：夹克的袖子、袖口滚边、手套 ——
+  const armGeo = G('Cylinder', 0.07, 0.062, 0.36, 7);
+  const gloveMat = flatMat(GLOVES);
   const arms = [];
-  [-1, 1].forEach((side) => {
+  for (const side of [-1, 1]) {
     const arm = new THREE.Group();
-    arm.position.set(side * sh.armX, 0.86 - sh.dy, -0.02);
-    arm.add(mk(armGeo, flatMat(C.arm), [0, -0.15, 0]));
-    arm.add(mk(S(0.075, 7, 5), flatMat(C.hand), [0, -0.33, 0])); // 手爪
-    // 雪杖：细长灰色圆柱 + 底部小圆盘
-    const pole = new THREE.Group();
-    pole.position.set(0, -0.33, 0);
-    pole.add(mk(G('Cylinder', 0.015, 0.015, 1.0, 5), flatMat(0x90a4ae), [0, -0.42, 0]));
-    pole.add(mk(G('Cylinder', 0.06, 0.06, 0.015, 8), flatMat(0x37474f), [0, -0.82, 0]));
-    pole.rotation.x = -0.8; // 杖尖朝后
-    arm.add(pole);
+    arm.position.set(side * (0.235 * g + 0.02), shoulderY - 0.04, -0.01);
+    arm.add(mk(armGeo, jacketMat, [0, -0.18, 0], [g, 1, g]));
+    arm.add(mk(G('Cylinder', 0.068, 0.068, 0.04, 7), trimMat, [0, -0.36, 0], [g, 1, g])); // 袖口
+    arm.add(mk(S(0.085, 8, 6), gloveMat, [0, -0.435, 0], [g, 0.85, 1.05 * g])); // 手套
     arm.rotation.z = side * 0.55;
     arm.rotation.x = 0.3; // 手臂略微前伸
     lean.add(arm);
     arms.push(arm);
-  });
+  }
 
   // —— 头部（物种决定） ——
   const head = new THREE.Group();
-  head.position.set(0, 1.13 - sh.dy + sh.headLift, -0.02);
+  head.position.set(0, headY + sh.headLift, -0.02);
   lean.add(head);
   spec.head(head, ctx);
 
-  // —— 尾巴（没有尾巴的物种返回空 Group + 空数组） ——
+  // —— 尾巴（没有尾巴的物种返回空数组） ——
   const tail = new THREE.Group();
-  tail.position.set(0, 0.45 - sh.dy, sh.tailZ);
+  tail.position.set(0, hipY + 0.04, sh.tailZ);
   lean.add(tail);
   const tailSegs = spec.tail ? spec.tail(tail, ctx) : [];
 
-  // —— 围巾 ——
+  // —— 围巾：脖子上绕两圈，再垂一条尾巴在身后（靠近末端两道奶油色条纹） ——
   const scarfMat = flatMat(skin.scarf);
-  const scarf = mk(G('Torus', sh.scarfR, 0.065, 6, 12), scarfMat, [0, 0.93 - sh.dy, 0]);
+  const scarfY = shoulderY + 0.13;
+  const scarf = mk(G('Torus', 0.165, 0.075, 6, 12), scarfMat, [0, scarfY, 0]);
   scarf.rotation.x = PI / 2;
-  lean.add(scarf);
+  const scarf2 = mk(G('Torus', 0.155, 0.065, 6, 12), scarfMat, [0, scarfY + 0.075, 0]);
+  scarf2.rotation.x = PI / 2;
+  lean.add(scarf, scarf2);
   const scarfTail = new THREE.Group();
-  scarfTail.position.set(0.1, 0.92 - sh.dy, sh.scarfR - 0.03);
-  scarfTail.add(mk(G('Box', 0.12, 0.03, 0.4), scarfMat, [0, 0, 0.2]));
+  scarfTail.position.set(0.11, scarfY - 0.04, 0.15);
+  scarfTail.add(mk(G('Box', 0.15, 0.035, 0.5), scarfMat, [0, 0, 0.25]));
+  for (const z of [0.4, 0.47]) scarfTail.add(mk(G('Box', 0.16, 0.045, 0.04), trimMat, [0, 0, z]));
   lean.add(scarfTail);
 
   // —— 配饰 ——
@@ -842,7 +838,7 @@ export function createCat(skin, skiSkin) {
 
   // —— 道具特效：火箭火焰 + 护盾泡泡 + 磁铁光环 ——
   const flame = new THREE.Group();
-  flame.position.set(0, 0.65 - sh.dy, sh.flameZ);
+  flame.position.set(0, jacketY, sh.flameZ);
   const flameCore = mk(new THREE.ConeGeometry(0.16, 0.9, 8), new THREE.MeshBasicMaterial({ color: 0xffeb3b }), [0, 0, 0.45]);
   flameCore.rotation.x = PI / 2;
   const flameOuter = mk(new THREE.ConeGeometry(0.24, 1.3, 8), new THREE.MeshBasicMaterial({ color: 0xff6d00, transparent: true, opacity: 0.75 }), [0, 0, 0.62]);
@@ -857,7 +853,7 @@ export function createCat(skin, skiSkin) {
   const shield = mk(
     new THREE.SphereGeometry(0.95, 16, 12),
     new THREE.MeshBasicMaterial({ color: 0x4fc3f7, transparent: true, opacity: 0.22, depthWrite: false }),
-    [0, 0.7, 0]
+    [0, hipY + 0.45, 0]
   );
   shield.visible = false;
   root.add(shield);
@@ -871,7 +867,22 @@ export function createCat(skin, skiSkin) {
   magnetRing.visible = false;
   root.add(magnetRing);
 
-  return { root, lean, parts: { head, tail, tailSegs, arms, scarfTail, flame, flameCore, flameOuter, shield, magnetRing, skiL, skiR, skis } };
+  // —— 提绳：几节细绳，每一帧由 game.js 摆到提绳环和右手之间 ——
+  const rope = new THREE.Group();
+  const ropeSegs = [];
+  for (let k = 0; k < 6; k++) {
+    const seg = new THREE.Mesh(G('Cylinder', 0.013, 0.013, 1, 5), flatMat(ROPE));
+    ropeSegs.push(seg);
+    rope.add(seg);
+  }
+  rope.visible = false; // 摆好位置之前先藏着（game.js 每帧摆完会显示出来）
+  root.add(rope);
+
+  return {
+    root,
+    lean,
+    parts: { head, tail, tailSegs, arms, scarfTail, flame, flameCore, flameOuter, shield, magnetRing, sled, rope, ropeSegs },
+  };
 }
 
 /**
