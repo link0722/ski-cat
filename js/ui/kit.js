@@ -108,16 +108,21 @@ export class Layer {
    * @param {{fire?: 'up'|'down'}} o fire 'down' = 手指按下的瞬间就触发（道具按钮要快）
    */
   hot(x, y, w, h, tap, o = {}) {
-    this.hotspots.push({ x: x + this.ox, y: y + this.oy, w, h, tap, fire: o.fire || 'up', sc: this._scroller });
+    // 滚动区里的点击区是按内容坐标登记的，要补上滚动区自己在图层里的位置（内容的左上角 = 滚动区的左上角）；
+    // 其它地方补的是 L.ox / L.oy
+    const sc = this._scroller;
+    const ox = sc ? sc.vx : this.ox, oy = sc ? sc.vy : this.oy;
+    this.hotspots.push({ x: x + ox, y: y + oy, w, h, tap, fire: o.fire || 'up', sc });
   }
 
   /**
    * 登记一个滚动区（在 paint 里调用）。之后画出来的内容、登记的点击区都属于它，
-   * 要自己负责裁剪和位移：
+   * 要自己负责裁剪和位移。内容的左上角就是滚动区的左上角 (vx, vy)：
    *   const sc = L.scroll('list', 0, top, W, H, contentH);
-   *   ctx.save(); ctx.beginPath(); ctx.rect(0, top, W, H); ctx.clip(); ctx.translate(0, -sc.offset);
-   *   ……按内容坐标画……
-   *   ctx.restore();
+   *   ctx.save(); ctx.beginPath(); ctx.rect(0, top, W, H); ctx.clip(); ctx.translate(0, top - sc.offset);
+   *   ……按内容坐标画（内容自己的左上角算 0, 0）……
+   *   ctx.restore(); L.endScroll();
+   * 这里面登记的点击区也用内容坐标：hot() 会自动补上滚动区的位置。
    * @returns {{offset:number, v:number, max:number}} sc.offset 当前滚动距离；v 惯性速度
    */
   scroll(key, vx, vy, vw, vh, contentH) {
