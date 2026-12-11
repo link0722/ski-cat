@@ -23,6 +23,25 @@ function safeInset(side) {
   return parseFloat(getComputedStyle(safeProbe).getPropertyValue(`padding-${side}`)) || 0;
 }
 
+/** 输入框弹窗：第一次用到时才创建（见 requestText） */
+let promptEl = null;
+
+/**
+ * 取输入框弹窗。网页上要调出手机键盘只能用真正的输入框，
+ * 小游戏上对应的是各自的键盘接口
+ */
+function getTextPrompt() {
+  if (promptEl) return promptEl;
+  promptEl = document.createElement('div');
+  promptEl.id = 'textPrompt';
+  promptEl.innerHTML =
+    '<form><h2></h2><input type="text" autocomplete="off" />' +
+    '<div class="row"><button type="button" class="cancel">取消</button>' +
+    '<button type="button" class="ok">确定</button></div></form>';
+  document.body.appendChild(promptEl);
+  return promptEl;
+}
+
 /** 把浏览器指针事件整理成游戏用的 { id, x, y }（CSS 像素） */
 const point = (e) => ({ id: e.pointerId, x: e.clientX, y: e.clientY });
 
@@ -137,5 +156,31 @@ export const platform = {
   /** 游戏切到后台（锁屏、切 App、切标签页）时调用 cb */
   onHide(cb) {
     document.addEventListener('visibilitychange', () => document.hidden && cb());
+  },
+
+  /**
+   * 弹出输入框让玩家输入一句话
+   * @param {{title:string, placeholder?:string, maxLength?:number}} o
+   * @returns {Promise<string|null>} 按了确定返回输入的内容；取消返回 null
+   */
+  requestText(o) {
+    return new Promise((resolve) => {
+      const el = getTextPrompt();
+      const title = el.querySelector('h2');
+      const input = el.querySelector('input');
+      const done = (value) => {
+        el.classList.remove('show');
+        input.value = '';
+        input.blur(); // 收起手机键盘
+        resolve(value);
+      };
+      title.textContent = o.title || '';
+      input.placeholder = o.placeholder || '';
+      input.maxLength = o.maxLength || 140;
+      el.querySelector('.ok').onclick = () => done(input.value);
+      el.querySelector('.cancel').onclick = () => done(null);
+      el.classList.add('show');
+      input.focus();
+    });
   },
 };

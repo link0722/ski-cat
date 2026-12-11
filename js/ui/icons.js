@@ -1,0 +1,200 @@
+// =============================================================
+// icons.js —— 用画布画的小图标：升级卡片上的图标、雪板小图
+// 原来这些是内联 SVG 和 CSS 画出来的；换成画布版，小游戏里也能用。
+// 角色（猫）的头像不走这里：那是 3D 模型渲染出来的小图，见 game.thumb。
+// =============================================================
+import { circle, roundRect } from './draw.js';
+
+/** 十六进制颜色数字 → CSS 颜色 */
+const hex = (n) => '#' + n.toString(16).padStart(6, '0');
+
+/**
+ * 在 48×48 的图标坐标系里画图：整体缩放到边长 size，居中到 (cx, cy)
+ * @param {Function} draw (ctx) => void
+ */
+function icon(ctx, cx, cy, size, draw) {
+  ctx.save();
+  ctx.translate(cx - size / 2, cy - size / 2);
+  ctx.scale(size / 48, size / 48);
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  draw(ctx);
+  ctx.restore();
+}
+
+/**
+ * 弹弓图标：颜色跟随当前弹弓外观（升级后图标也会“进化”）
+ * @param {object} t config.SLING_TIERS 的一项
+ */
+export function slingIcon(ctx, cx, cy, size, t) {
+  icon(ctx, cx, cy, size, (c) => {
+    if (t.glow) circle(c, 24, 24, 21, hex(t.cap) + '59'); // 发光款：背后一团光晕（约 35% 不透明）
+    // 弹弓的叉：左右两根桩从顶部弯下来，在中间汇合成手柄
+    c.strokeStyle = hex(t.post);
+    c.lineWidth = 5;
+    c.beginPath();
+    c.moveTo(14, 6);
+    c.lineTo(14, 20);
+    c.bezierCurveTo(14, 26, 18, 30, 24, 30);
+    c.bezierCurveTo(30, 30, 34, 26, 34, 20);
+    c.lineTo(34, 6);
+    c.stroke();
+    // 手柄
+    c.lineWidth = 6;
+    c.beginPath();
+    c.moveTo(24, 30);
+    c.lineTo(24, 44);
+    c.stroke();
+    // 铁箍：两根桩上的加固箍
+    if (t.band) {
+      c.strokeStyle = hex(t.band);
+      c.lineWidth = 4;
+      c.beginPath();
+      c.moveTo(11, 14);
+      c.lineTo(17, 14);
+      c.moveTo(31, 14);
+      c.lineTo(37, 14);
+      c.stroke();
+    }
+    // 桩顶的帽、中间垂下来的绳子
+    circle(c, 14, 6, 3, hex(t.cap));
+    circle(c, 34, 6, 3, hex(t.cap));
+    c.strokeStyle = hex(t.rope);
+    c.lineWidth = 2.5;
+    c.beginPath();
+    c.moveTo(14, 10);
+    c.quadraticCurveTo(24, 20, 34, 10);
+    c.stroke();
+  });
+}
+
+/** 弹弓以外三项升级的图标（图标底色见 upgradeIcon） */
+const UPG_ICON = {
+  ski: (c) => {
+    c.save();
+    c.rotate((-30 * Math.PI) / 180);
+    roundRect(c, 14, 4, 6, 40, 3);
+    c.fillStyle = '#1e88e5';
+    c.fill();
+    roundRect(c, 28, 4, 6, 40, 3);
+    c.fill();
+    roundRect(c, 12, 22, 24, 5, 2);
+    c.fillStyle = '#263238';
+    c.fill();
+    c.restore();
+  },
+  handling: (c) => {
+    c.strokeStyle = '#43a047';
+    c.lineWidth = 5;
+    c.beginPath();
+    c.moveTo(8, 36);
+    c.bezierCurveTo(12, 20, 20, 16, 28, 16);
+    c.lineTo(36, 16);
+    c.stroke();
+    c.fillStyle = '#43a047';
+    c.beginPath();
+    c.moveTo(32, 8);
+    c.lineTo(42, 16);
+    c.lineTo(32, 24);
+    c.closePath();
+    c.fill();
+  },
+  income: (c) => {
+    circle(c, 24, 24, 15.5, '#ffc107', { border: 1.5, borderColor: '#ff8f00' });
+    c.fillStyle = '#fff59d';
+    c.beginPath();
+    [[24, 13], [27, 20], [34, 20.6], [28.7, 25.2], [30.4, 32.2], [24, 28.4], [17.6, 32.2], [19.3, 25.2], [14, 20.6], [20, 20]].forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y)));
+    c.closePath();
+    c.fill();
+  },
+};
+
+/**
+ * 升级卡片上的图标，画在边长 size 的方格里
+ * @param {string} k 'sling' | 'ski' | 'handling' | 'income'
+ * @param {object} tier 弹弓当前外观（k === 'sling' 时用）
+ */
+export function upgradeIcon(ctx, k, cx, cy, size, tier) {
+  if (k === 'sling') return slingIcon(ctx, cx, cy, size * 1.25, tier);
+  icon(ctx, cx, cy, size, UPG_ICON[k]);
+}
+
+/**
+ * 雪板小图：两块斜放的雪板，图案随外观而变（对应原来 CSS 里的 .sw-ski）
+ * @param {object} s config.SKI_SKINS 的一项
+ */
+export function skiSwatch(ctx, cx, cy, size, s) {
+  const k = size / 58;
+  const base = hex(s.color);
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.scale(k, k);
+  ctx.rotate((-20 * Math.PI) / 180);
+  for (const left of [16, 32]) {
+    ctx.save();
+    roundRect(ctx, left, 4, 12, 50, 5);
+    ctx.fillStyle = 'rgba(0, 0, 0, .2)';
+    ctx.fillRect(left - 1, 7, 14, 50); // 底下的一层淡影
+    ctx.clip();
+    if (s.pattern === 'wood') {
+      ctx.fillStyle = base;
+      ctx.fillRect(left, 0, 12, 60);
+      ctx.fillStyle = '#9a6233';
+      for (let x = left + 3; x < left + 12; x += 5) ctx.fillRect(x, 0, 2, 60);
+    } else if (s.pattern === 'stripe') {
+      const g = ctx.createLinearGradient(left, 0, left + 12, 0);
+      g.addColorStop(0.35, base);
+      g.addColorStop(0.35, '#ffffff');
+      g.addColorStop(0.65, '#ffffff');
+      g.addColorStop(0.65, base);
+      ctx.fillStyle = g;
+      ctx.fillRect(left, 0, 12, 60);
+    } else if (s.pattern === 'fish') {
+      ctx.fillStyle = base;
+      ctx.fillRect(left, 0, 12, 60);
+      ctx.fillStyle = '#ffffff';
+      for (let y = 6; y < 60; y += 8) ctx.fillRect(left, y, 12, 2);
+    } else if (s.pattern === 'rainbow') {
+      const cols = ['#ef5350', '#ffa726', '#ffee58', '#66bb6a', '#42a5f5', '#7e57c2'];
+      const g = ctx.createLinearGradient(0, 0, 0, 60);
+      cols.forEach((col, i) => g.addColorStop(i / (cols.length - 1), col));
+      ctx.fillStyle = g;
+      ctx.fillRect(left, 0, 12, 60);
+    } else if (s.pattern === 'ice') {
+      const g = ctx.createLinearGradient(0, 0, 0, 60);
+      g.addColorStop(0, '#e0f7fa');
+      g.addColorStop(1, '#80deea');
+      ctx.fillStyle = g;
+      ctx.fillRect(left, 0, 12, 60);
+    } else if (s.pattern === 'gold') {
+      const g = ctx.createLinearGradient(left, 0, left + 12, 0);
+      g.addColorStop(0, '#ffb300');
+      g.addColorStop(0.5, '#fff59d');
+      g.addColorStop(1, '#ffb300');
+      ctx.fillStyle = g;
+      ctx.fillRect(left, 0, 12, 60);
+    } else {
+      ctx.fillStyle = base;
+      ctx.fillRect(left, 0, 12, 60);
+    }
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+/**
+ * 外观小图的底：圆角方格 + 从上到下变淡的底色。角色头像（3D 渲染出的小画布）画在上面
+ * @param {HTMLCanvasElement|null} thumb 头像画布；还没渲染出来时先空着
+ */
+export function swatch(ctx, thumb, x, y, size) {
+  const g = ctx.createRadialGradient(x + size / 2, y + size * 0.38, 0, x + size / 2, y + size * 0.38, size * 0.75);
+  g.addColorStop(0, '#ffffff');
+  g.addColorStop(1, '#d4eaff');
+  ctx.save();
+  roundRect(ctx, x, y, size, size, 16);
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.clip();
+  if (thumb) ctx.drawImage(thumb, x, y, size, size);
+  ctx.restore();
+}

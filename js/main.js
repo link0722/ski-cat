@@ -1,14 +1,8 @@
 // =============================================================
-// main.js —— 网页入口：创建游戏和界面，启动主循环，注册离线缓存
+// main.js —— 网页入口：准备画布和网页特有的细节，然后交给 app.js 启动
 // 小游戏有自己的入口（js/entry/），不经过这个文件。
 // =============================================================
-import { Game } from './game/game.js';
-import { UI } from './ui/ui.js';
-import { hud } from './ui/hud.js';
-import { save, persist } from './core/storage.js';
-import { unlock, setEnabled } from './audio.js';
-import { LEVEL_COUNT } from './core/levels.js';
-import { platform } from './platform/index.js';
+import { start, app } from './app.js';
 
 /**
  * 修正 iPhone 主屏幕模式（PWA）的高度：
@@ -25,45 +19,22 @@ function fitHeight() {
 /** 启动游戏 */
 function boot() {
   fitHeight();
-  window.addEventListener('resize', fitHeight); // 必须在 Game 的 resize 监听之前注册，保证先算好高度
-  const canvas = document.getElementById('game');
-  const game = new Game(canvas, hud);
-  const ui = new UI(game);
-
-  // 读档：从上次选中的关卡开始（不能超过已解锁的关卡）
-  save.current = Math.max(1, Math.min(save.current, save.unlocked, LEVEL_COUNT));
-  persist();
-  setEnabled(save.sound);
-  game.loadLevel(save.current);
-  ui.toHub();
-
-  // iOS 必须在用户第一次触摸后才能播放声音
-  const unlockOnce = () => unlock();
-  window.addEventListener('pointerdown', unlockOnce, { passive: true });
-  window.addEventListener('touchend', unlockOnce, { passive: true });
+  window.addEventListener('resize', fitHeight); // 必须在游戏的 resize 监听之前注册，保证先算好高度
+  // 游戏用的 three.js 只支持 WebGL2：先用一张临时画布试一下，给不出就提示更新浏览器
+  // （不能直接在游戏画布上试，那样会带着默认参数把上下文先占掉）
+  if (!document.createElement('canvas').getContext('webgl2')) {
+    throw new Error('当前浏览器或系统不支持 WebGL2，请更新浏览器或手机系统后再试');
+  }
+  start(document.getElementById('game'));
 
   // 禁止 iOS Safari 的双指缩放和页面回弹
   document.addEventListener('gesturestart', (e) => e.preventDefault());
-  document.addEventListener('touchmove', (e) => {
-    if (!e.target.closest('.scroll')) e.preventDefault();
-  }, { passive: false });
+  document.addEventListener('touchmove', (e) => e.preventDefault(), { passive: false });
 
-  // 主循环（时间戳统一从平台层拿）
-  let last = platform.now();
-  function loop() {
-    const now = platform.now();
-    const dt = (now - last) / 1000;
-    last = now;
-    game.frame(dt);
-    requestAnimationFrame(loop);
-  }
-  requestAnimationFrame(loop);
-
-  // 隐藏加载画面；每天第一次打开时弹出签到
+  // 隐藏加载画面
   document.getElementById('loading').classList.add('hide');
-  setTimeout(() => ui.maybeShowDaily(), 500);
   // 方便在电脑浏览器控制台调试
-  window.__game = game;
+  window.__game = app.game;
 }
 
 /** 注册 Service Worker，实现离线可玩 */

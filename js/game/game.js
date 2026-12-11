@@ -88,7 +88,6 @@ export class Game {
 
     this.bindInput();
     this.resize();
-    platform.onResize(() => this.resize());
   }
 
   // -----------------------------------------------------------
@@ -166,33 +165,35 @@ export class Game {
   /**
    * 取已经生成好的角色头像（没有则返回 null）
    * @param {string} id 角色 id
+   * @returns {HTMLCanvasElement|null} 头像画布
    */
   thumbCached(id) {
     return this.thumbCache ? this.thumbCache.get(id) || null : null;
   }
 
   /**
-   * 生成角色头像图片（商店列表用）：在一个小的离屏渲染器里把 3D 模型拍成 PNG，结果会缓存
+   * 生成角色头像（商店列表用）：把 3D 模型画到一张离屏小画布上，结果会缓存。
+   * 小游戏里只有上屏画布能开 WebGL 上下文，所以不能另开一个渲染器；
+   * 这里借主渲染器画到一个渲染目标里，再把像素读出来。
    * @param {string} id 角色 id
-   * @returns {string} 图片 dataURL
+   * @returns {HTMLCanvasElement} 头像画布（正方形，透明底）
    */
   thumb(id) {
     if (!this.thumbCache) this.thumbCache = new Map();
     if (this.thumbCache.has(id)) return this.thumbCache.get(id);
-    // 第一次调用时创建离屏渲染器、场景、相机和灯光
-    if (!this.thumbR) {
-      const canvas = platform.createCanvas();
-      this.thumbR = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
-      this.thumbR.setPixelRatio(1);
-      this.thumbR.setSize(160, 160, false);
+    const SIZE = 160;
+    // 第一次调用时准备好渲染目标、场景、相机和灯光
+    if (!this.thumbRT) {
+      this.thumbRT = new THREE.WebGLRenderTarget(SIZE, SIZE, { samples: 4 });
+      this.thumbRT.texture.colorSpace = THREE.SRGBColorSpace; // 读出来就是屏幕上的颜色
       this.thumbScene = new THREE.Scene();
       this.thumbScene.add(new THREE.HemisphereLight(0xffffff, 0x8fa6bf, 2.0));
       const sun = new THREE.DirectionalLight(0xffffff, 1.8);
       sun.position.set(-2, 4, -3);
       this.thumbScene.add(sun);
-      // 从角色正前方偏右上方拍（角色前方是 -z）
+      this.thumbBuf = new Uint8Array(SIZE * SIZE * 4);
+      // 从角色正前方偏右上方拍（角色前方是 -z）；拍上半身（头 + 围巾），小格子里也能看清脸
       this.thumbCam = new THREE.PerspectiveCamera(30, 1, 0.1, 20);
-      // 拍上半身（头 + 围巾），小格子里也能看清脸
       this.thumbCam.position.set(0.7, 1.3, -2.1);
       this.thumbCam.lookAt(0, 1.0, 0);
     }
@@ -200,15 +201,31 @@ export class Game {
     const model = createCat(cs, SKI_SKINS[0]);
     model.parts.arms[1].rotation.z = 1.6; // 举起右手打招呼
     this.thumbScene.add(model.root);
-    this.thumbR.render(this.thumbScene, this.thumbCam);
-    const url = this.thumbR.domElement.toDataURL('image/png');
+    // 画到渲染目标（透明底），再把像素读出来；画完把清屏颜色恢复原样
+    const oldColor = this.renderer.getClearColor(new THREE.Color());
+    const oldAlpha = this.renderer.getClearAlpha();
+    this.renderer.setRenderTarget(this.thumbRT);
+    this.renderer.setClearColor(0x000000, 0);
+    this.renderer.render(this.thumbScene, this.thumbCam);
+    this.renderer.readRenderTargetPixels(this.thumbRT, 0, 0, SIZE, SIZE, this.thumbBuf);
+    this.renderer.setRenderTarget(null);
+    this.renderer.setClearColor(oldColor, oldAlpha);
     this.thumbScene.remove(model.root);
     model.root.traverse((o) => {
       if (o.geometry) o.geometry.dispose();
       if (o.material && o.material.map) o.material.map.dispose();
     });
-    this.thumbCache.set(id, url);
-    return url;
+    // 读出来的像素是上下颠倒的（WebGL 的原点在左下角）：翻过来放进一张 2D 画布
+    const canvas = platform.createCanvas();
+    canvas.width = SIZE;
+    canvas.height = SIZE;
+    const ctx = canvas.getContext('2d');
+    const img = ctx.createImageData(SIZE, SIZE);
+    const row = SIZE * 4;
+    for (let y = 0; y < SIZE; y++) img.data.set(this.thumbBuf.subarray((SIZE - 1 - y) * row, (SIZE - y) * row), y * row);
+    ctx.putImageData(img, 0, 0);
+    this.thumbCache.set(id, canvas);
+    return canvas;
   }
 
   /** 重置一局：猫回到弹弓处 */
@@ -274,15 +291,22 @@ export class Game {
   // 输入
   // -----------------------------------------------------------
 
-  /** 绑定触屏/鼠标输入（都走平台层，网页、微信、抖音是同一套代码） */
+  /**
+   * 处理一次没被界面接住的指针事件。界面先接（见 app.js 里的分发）：
+   * 点中了按钮、滚动区或弹窗的事件到不了这里。
+   * @param {'down'|'move'|'up'|'cancel'} type
+   * @param {{id:number, x:number, y:number}} p 指针（x/y 为屏幕像素）
+   */
+  pointer(type, p) {
+    if (type === 'down') this.onDown(p);
+    else if (type === 'move') this.onMove(p);
+    else this.onUp(p); // up / cancel
+  }
+
+  /** 绑定键盘输入（电脑上调试用：←/→ 转向，空格发射）。只有网页平台有 onKey */
   bindInput() {
-    platform.onPointer((type, p) => {
-      if (type === 'down') this.onDown(p);
-      else if (type === 'move') this.onMove(p);
-      else this.onUp(p); // up / cancel
-    });
-    // 键盘：电脑上调试用（←/→ 转向，空格发射）。只有网页平台有 onKey
-    if (platform.onKey) platform.onKey((key, down) => {
+    if (!platform.onKey) return;
+    platform.onKey((key, down) => {
       if (key === 'ArrowLeft' || key === 'a') this.keys.left = down;
       if (key === 'ArrowRight' || key === 'd') this.keys.right = down;
       if (down && key === ' ' && this.mode === 'aim' && !this.paused) {

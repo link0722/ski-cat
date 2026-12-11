@@ -1,27 +1,50 @@
 // =============================================================
 // ui.js —— 菜单界面：主页（升级卡片、道具携带、角色切换）、选关、
-//          商店（道具/角色/雪板）、每日福利、结算弹窗、暂停、设置（含口令兑换）
+//          商店（道具/角色/雪板）、每日福利、结算弹窗、暂停、设置
+// 全部画在画布上（见 kit.js、draw.js），网页和小游戏共用同一份界面。
+// 每日福利和设置两个面板的内容在 panels.js 里。
 // =============================================================
 import {
   UPGRADES, UPGRADE_KEYS, upgradeCost, ITEMS, ITEM_KEYS, CAT_SKINS, SKI_SKINS, CHAPTERS,
-  SLING_TIERS, slingTier, REDEEM_CODES, SIGNIN_REWARDS,
+  SLING_TIERS, slingTier, REDEEM_CODES,
 } from '../core/config.js';
 import { LEVEL_COUNT, PER_CHAPTER } from '../core/levels.js';
 import { save, persist, totalStars, resetSave, canAfford, spend, coinText } from '../core/storage.js';
 import { sfx, setEnabled } from '../audio.js';
-import { hud } from './hud.js';
+import { track as trackDaily, canSignin, hasClaimable, today } from '../core/daily.js';
+import { platform } from '../platform/index.js';
 import {
-  ensureDaily, track as trackDaily, taskInfo, claimTask, canSignin, signinDay, claimSignin, hasClaimable, rewardHTML, today,
-} from '../core/daily.js';
+  box, button, circle, coin, diagOf, emoji, measure, pill, roundButton, roundRect, row, rowWidth, star, text, wrap,
+} from './draw.js';
+import { popEase, hot, tap } from './kit.js';
+import { skiSwatch, swatch, upgradeIcon } from './icons.js';
+import { paintDaily, paintSettings } from './panels.js';
 
-const $ = (id) => document.getElementById(id);
+/** 选关页里每张章节卡片占的高度（含卡片之间的间距） */
+const CHAPTER_H = 295;
 
-/** 十六进制颜色数字 → CSS 颜色 */
-const hex = (n) => '#' + n.toString(16).padStart(6, '0');
+/** 升级等级对应的“品阶”名称（0~5），显示在升级卡片角标上 */
+const TIER_NAMES = ['普通', '青铜', '白银', '黄金', '钻石', '传说'];
+
+/** 各品阶的卡片样式：描边色、角标底色、图标格底色（数组 = 渐变） */
+const TIER_STYLE = [
+  { border: '#2a4f86' },
+  { border: '#cd7f32', tag: '#cd7f32' },
+  { border: '#eef3f6', tag: '#90a4ae' },
+  { border: '#ffd54f', tag: '#ffb300', icon: ['#fffdf2', '#ffecb3'] },
+  { border: '#84ffff', tag: '#00acc1', bg: ['#5fb4e6', '#2c6fb8'], icon: ['#f2fdff', '#b2ebf2'] },
+  { border: '#7c4dff', tag: ['#ff4081', '#7c4dff', '#00b8d4'], bg: ['#7a5cd6', '#3c3a9e'], icon: ['#ffffff', '#e5dbff'] },
+];
+
+/** 升级按钮的配色、等级刻度的亮色 */
+const UPG_BTN = { sling: ['#ff6b6b', '#e53935'], ski: ['#4fc3f7', '#1e88e5'], handling: ['#66d17a', '#2e9d48'], income: ['#ffd54f', '#ffa000'] };
+const PIP_ON = { sling: '#ff5252', ski: '#40c4ff', handling: '#69f0ae', income: '#ffd740' };
+
+/** 结算弹窗的标题 */
+const REASON_TEXT = { finish: '到达终点！', stop: '没能滑到终点', fall: '掉下去了！' };
 
 /**
- * 升级等级对应的“品阶”（0~5），和弹弓外观分级的门槛一致：
- *   0 普通 → 1 青铜 → 2 白银 → 3 黄金 → 4 钻石 → 5 传说
+ * 升级等级对应的“品阶”（0~5），和弹弓外观分级的门槛一致
  * @param {number} lvl 升级等级
  */
 function tierIndex(lvl) {
@@ -30,153 +53,93 @@ function tierIndex(lvl) {
   return t;
 }
 
-/** 品阶名称（显示在升级卡片角标上） */
-const TIER_NAMES = ['普通', '青铜', '白银', '黄金', '钻石', '传说'];
-
-/**
- * 弹弓图标：颜色跟随当前弹弓外观（升级后图标也会“进化”）
- * @param {object} t config.SLING_TIERS 的一项
- */
-function slingIcon(t) {
-  const band = t.band ? `<path d="M11 14h6M31 14h6" stroke="${hex(t.band)}" stroke-width="4" stroke-linecap="round"/>` : '';
-  const glow = t.glow ? `<circle cx="24" cy="24" r="21" fill="${hex(t.cap)}" opacity=".35"/>` : '';
-  return `<svg viewBox="0 0 48 48">${glow}<path d="M14 6v14c0 6 4 10 10 10s10-4 10-10V6" fill="none" stroke="${hex(t.post)}" stroke-width="5" stroke-linecap="round"/>
-    <path d="M24 30v14" stroke="${hex(t.post)}" stroke-width="6" stroke-linecap="round"/>${band}
-    <circle cx="14" cy="6" r="3" fill="${hex(t.cap)}"/><circle cx="34" cy="6" r="3" fill="${hex(t.cap)}"/>
-    <path d="M14 10q10 10 20 0" fill="none" stroke="${hex(t.rope)}" stroke-width="2.5"/></svg>`;
-}
-
-/** 其他升级卡片上的小图标（内联 SVG） */
-const UPG_ICON = {
-  ski: '<svg viewBox="0 0 48 48"><g transform="rotate(-30 24 24)"><rect x="14" y="4" width="6" height="40" rx="3" fill="#1e88e5"/><rect x="28" y="4" width="6" height="40" rx="3" fill="#1e88e5"/><rect x="12" y="22" width="24" height="5" rx="2" fill="#263238"/></g></svg>',
-  handling: '<svg viewBox="0 0 48 48"><path d="M8 36c4-16 12-20 20-20h8" fill="none" stroke="#43a047" stroke-width="5" stroke-linecap="round"/><path d="M32 8l10 8-10 8z" fill="#43a047"/></svg>',
-  income: '<svg viewBox="0 0 48 48"><circle cx="24" cy="24" r="17" fill="#ffc107" stroke="#ff8f00" stroke-width="3"/><path d="M24 13l3 7 7 .6-5.3 4.6 1.7 7-6.4-3.8-6.4 3.8 1.7-7L14 20.6l7-.6z" fill="#fff59d"/></svg>',
-};
-
-/** 失败原因文案 */
-const REASON_TEXT = { finish: '到达终点！', stop: '没能滑到终点', fall: '掉下去了！' };
-
 export class UI {
-  /** @param {import('./game.js').Game} game 游戏实例 */
-  constructor(game) {
+  /**
+   * @param {import('./kit.js').Root} kit 界面根
+   * @param {import('./hud.js').Hud} hud 局内界面（各处的提示气泡也走它）
+   * @param {object} game 游戏实例
+   */
+  constructor(kit, hud, game) {
+    this.kit = kit;
+    this.hud = hud;
     this.game = game;
     this.shopTab = 'items';
     this.preview = null; // 商店里正在预览的外观 { kind, id }
-    this.bind();
+    this.modals = []; // 打开着的弹窗，后打开的盖在上面
+    this.levelsScrollTo = null; // 选关页刚打开时要滚到的位置
+    this.mctx = platform.createCanvas().getContext('2d'); // 量尺寸用的画布
     game.onEnd = (res) => this.showResult(res);
-  }
-
-  /** 绑定所有按钮事件 */
-  bind() {
-    // 任意按钮点击都播放点击音效
-    document.addEventListener('click', (e) => {
-      if (e.target.closest('button')) sfx.click();
-    });
-    $('hubTap').addEventListener('click', () => this.startGame());
-    $('btnDaily').addEventListener('click', () => this.openDaily());
-    $('btnLevels').addEventListener('click', () => this.openLevels());
-    $('btnShop').addEventListener('click', () => this.openShop());
-    $('btnSettings').addEventListener('click', () => this.openModal('settings'));
-    $('levelsBack').addEventListener('click', () => this.closePanel('levels'));
-    $('shopClose').addEventListener('click', () => this.closeShop());
-    document.querySelectorAll('#shop .tab').forEach((t) =>
-      t.addEventListener('click', () => {
-        this.shopTab = t.dataset.tab;
-        this.renderShop();
-      })
-    );
-    // 角色切换箭头
-    $('charPrev').addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.switchChar(-1);
-    });
-    $('charNext').addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.switchChar(1);
-    });
-    // 每日福利
-    $('dailyClose').addEventListener('click', () => {
-      this.closeModal('daily');
-      this.renderHub();
-    });
-    $('signinBtn').addEventListener('click', () => this.doSignin());
-    // 暂停菜单
-    $('pauseResume').addEventListener('click', () => this.resume());
-    $('pauseRestart').addEventListener('click', () => {
-      this.closeModal('pause');
-      this.game.restart();
-    });
-    $('pauseHome').addEventListener('click', () => {
-      this.closeModal('pause');
-      this.toHub();
-    });
-    // 设置
-    $('soundToggle').addEventListener('click', () => {
-      save.sound = !save.sound;
-      setEnabled(save.sound);
-      persist();
-      this.renderSettings();
-    });
-    $('redeemBtn').addEventListener('click', () => this.redeem());
-    $('redeemInput').addEventListener('keydown', (e) => e.key === 'Enter' && this.redeem());
-    $('resetProgress').addEventListener('click', () => this.openModal('confirm'));
-    $('confirmYes').addEventListener('click', () => {
-      resetSave();
-      setEnabled(save.sound);
-      this.closeModal('confirm');
-      this.closeModal('settings');
-      this.game.loadLevel(save.current);
-      this.toHub();
-    });
-    $('confirmNo').addEventListener('click', () => this.closeModal('confirm'));
-    $('settingsClose').addEventListener('click', () => this.closeModal('settings'));
-    // 结算
-    $('resNext').addEventListener('click', () => this.nextLevel());
-    $('resRetry').addEventListener('click', () => {
-      this.closeModal('result');
-      this.game.restart();
-    });
-    $('resHome').addEventListener('click', () => {
-      this.closeModal('result');
-      this.toHub();
-    });
-    // HUD 按钮
     hud.init({
-      onPause: () => this.pause(),
-      onRestart: () => this.game.restart(),
-      onItem: (k) => this.game.useItem(k),
+      onPause: () => { sfx.click(); this.pause(); },
+      onRestart: () => { sfx.click(); game.restart(); },
+      onItem: (k) => game.useItem(k),
     });
     // 切到后台时自动暂停
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden && this.game.mode === 'slide') this.pause();
+    platform.onHide(() => { if (game.mode === 'slide') this.pause(); });
+    this.build();
+  }
+
+  /** 创建常驻的图层：主页（和它的两块小动画）、选关、商店 */
+  build() {
+    const kit = this.kit;
+
+    // —— 主页：一整块静态内容 ——
+    this.hubLayer = kit.layer('hub', { z: 20, block: true, paint: () => this.paintHub() });
+    // “点击开始”一闪一闪：单独一块，免得整屏跟着重画
+    this.hubTapLayer = kit.layer('hub.tap', {
+      z: 20,
+      fit: (st) => {
+        const g = this.hubGeo(st);
+        return [st.L + 168, g.tBottom - 46, st.W - st.L - st.R - 168, 46];
+      },
+      tick: (dt, now) => { this.hubTapLayer.zoom = 1 + 0.08 * (0.5 - 0.5 * Math.cos((now / 1200) * Math.PI * 2)); },
+      paint: () => text(this.hubTapLayer.ctx, '点击开始', this.hubTapLayer.w / 2, 23, { size: 30 }),
     });
+    // “每日”按钮上的红点：有可领的奖励时一跳一跳
+    this.hubDotLayer = kit.layer('hub.dot', {
+      z: 21,
+      fit: (st) => {
+        const g = this.hubGeo(st);
+        return [st.L + 10 + 62 - 11, g.by - 11, 14, 14];
+      },
+      tick: (dt, now) => { this.hubDotLayer.zoom = 1 + 0.12 * (0.5 - 0.5 * Math.cos((now / 1000) * Math.PI * 2)); },
+      paint: () => circle(this.hubDotLayer.ctx, 7, 7, 6, '#ff3d3d', { border: 2, borderColor: '#ffffff' }),
+    });
+
+    // —— 选关 ——
+    this.levelsLayer = kit.layer('levels', { z: 25, block: true, paint: () => this.paintLevels() });
+
+    // —— 商店（底部抽屉）——
+    this.shopLayer = kit.layer('shop', {
+      z: 25,
+      block: true,
+      fit: (st) => [0, st.H - Math.round(st.H * 0.56), st.W, Math.round(st.H * 0.56)],
+      paint: () => this.paintShop(),
+      // 角色头像每帧只渲染一张，免得打开商店时卡一下
+      tick: () => { if (this.shopTab === 'cat' && this.fillThumb()) this.shopLayer.invalidate(); },
+    });
+
+    for (const L of [this.hubLayer, this.hubTapLayer, this.hubDotLayer, this.levelsLayer, this.shopLayer]) L.visible = false;
+
+    // 屏幕尺寸变了：全部重画
+    kit.onRelayout = () => {
+      for (const L of kit.layers) L.invalidate();
+      for (const m of this.modals) m.repaint();
+      if (this.levelsLayer.visible) this.scrollLevelsToCurrent();
+    };
   }
 
-  // -----------------------------------------------------------
-  // 通用：弹窗、面板
-  // -----------------------------------------------------------
-
-  /** 打开弹窗 */
-  openModal(id) {
-    if (id === 'settings') this.renderSettings();
-    $(id).classList.add('show');
-  }
-
-  /** 关闭弹窗 */
-  closeModal(id) {
-    $(id).classList.remove('show');
-  }
-
-  /** 关闭全屏面板，回到主页 */
-  closePanel(id) {
-    $(id).classList.remove('show');
-    $('hub').classList.add('show');
-  }
-
-  /** 刷新所有显示金币的地方 */
-  refreshCoins() {
-    $('hubCoins').textContent = coinText();
-    $('shopCoins').textContent = coinText();
+  /** 主页各处的摆放位置（跟着屏幕尺寸和安全区变） */
+  hubGeo(st) {
+    const short = st.H < 700; // 矮屏手机（如 iPhone SE）：整体压紧一点
+    return {
+      short,
+      by: st.T + (short ? 128 : 140), // 左侧一列按钮的顶部
+      bh: short ? 56 : 66,
+      gap: short ? 8 : 12,
+      tTop: st.T + 130, // “点击开始”区域的上下边界
+      tBottom: st.H - st.B - (short ? 296 : 350),
+    };
   }
 
   // -----------------------------------------------------------
@@ -185,15 +148,23 @@ export class UI {
 
   /** 回到主页 */
   toHub() {
+    this.closeAll();
+    this.levelsLayer.visible = false;
+    this.shopLayer.visible = false;
+    this.showHub(true);
     this.game.toHub();
-    $('hub').classList.add('show');
-    this.renderHub();
   }
 
   /** 从主页开始游戏 */
   startGame() {
-    $('hub').classList.remove('show');
+    this.showHub(false);
     this.game.startAim();
+  }
+
+  /** 显示/隐藏主页 */
+  showHub(on) {
+    this.hubLayer.visible = this.hubTapLayer.visible = on;
+    this.renderHub();
   }
 
   /** 每天第一次打开游戏时，自动弹出签到 */
@@ -201,71 +172,177 @@ export class UI {
     if (canSignin()) this.openDaily();
   }
 
-  /** 渲染主页：金币、星星、关卡名、角色切换、携带道具、升级卡片 */
+  /** 刷新所有显示金币的地方 */
+  refreshCoins() {
+    this.hubLayer.invalidate();
+    if (this.shopLayer.visible) this.shopLayer.invalidate();
+  }
+
+  /** 重画主页（包括“每日”按钮的红点） */
   renderHub() {
-    this.refreshCoins();
-    $('hubStars').textContent = `${totalStars()}/${LEVEL_COUNT * 3}`;
+    this.hubLayer.invalidate();
+    this.hubDotLayer.visible = this.hubLayer.visible && hasClaimable();
+  }
+
+  /** 画出主页：顶部胶囊、关卡名、左侧按钮、点击开始区域、角色切换、携带道具、升级卡片 */
+  paintHub() {
+    const L = this.hubLayer;
+    const c = L.ctx;
+    const st = this.kit.size;
+    const W = st.W, H = st.H;
+    const g = this.hubGeo(st);
+    const short = g.short;
+
+    // —— 顶部：金币、星星 ——
+    const coins = [{ t: 'coin', size: 18 }, { t: 'gap', size: 4 }, { t: 'text', s: coinText(), size: 18 }];
+    const stars = [{ t: 'text', s: '★', size: 18, color: '#ffd54f' }, { t: 'gap', size: 4 }, { t: 'text', s: `${totalStars()}/${LEVEL_COUNT * 3}`, size: 18 }];
+    const wa = rowWidth(c, coins) + 22, wb = rowWidth(c, stars) + 22;
+    const x0 = W / 2 - (wa + 10 + wb) / 2;
+    pill(c, x0 + wa / 2, st.T + 25, coins);
+    pill(c, x0 + wa + 10 + wb / 2, st.T + 25, stars);
+
+    // —— 关卡名 ——
     const id = this.game.levelId;
     const ch = CHAPTERS[Math.floor((id - 1) / PER_CHAPTER)];
-    $('hubLevel').textContent = `关卡 ${id}`;
-    $('hubChapter').textContent = `${ch.icon} 第${ch.id}章 · ${ch.name}`;
-    $('dailyDot').classList.toggle('show', hasClaimable());
+    const titleH = short ? 36 : 44;
+    text(c, `关卡 ${id}`, W / 2, st.T + 56 + titleH / 2, { size: short ? 30 : 38 });
+    pill(c, W / 2, st.T + 56 + titleH + 17, [{ t: 'emoji', s: ch.icon, size: 16 }, { t: 'gap', size: 4 }, { t: 'text', s: `第${ch.id}章 · ${ch.name}`, size: 14 }], { h: 26, bg: 'rgba(20, 35, 60, .45)' });
 
-    // —— 角色切换条 ——
-    const owned = this.ownedChars();
-    const cur = CAT_SKINS.find((c) => c.id === save.equipped.cat) || CAT_SKINS[0];
-    $('charName').textContent = cur.name;
-    $('charCount').textContent = `${owned.indexOf(cur) + 1}/${owned.length}`;
-    $('charPrev').disabled = $('charNext').disabled = owned.length < 2;
+    // —— 左侧一列按钮：每日、选关、商店、设置 ——
+    const btns = [['📅', '每日', () => this.openDaily()], ['🗺️', '选关', () => this.openLevels()], ['🛍️', '商店', () => this.openShop()], ['⚙️', '设置', () => this.openSettings()]];
+    btns.forEach(([ic, label, fn], i) => {
+      const x = st.L + 10;
+      const y = g.by + i * (g.bh + g.gap);
+      box(c, x, y, 62, g.bh, 16, '#6f9fd6'); // 底下垫一层深色当底边
+      box(c, x, y, 62, g.bh - 4, 16, ['#e8f5ff', '#b9dcff']);
+      emoji(c, ic, x + 31, y + g.bh / 2 - 9, short ? 22 : 26);
+      text(c, label, x + 31, y + g.bh - 15, { size: 13, outline: false, color: '#1b4a80' });
+      L.hot(x, y, 62, g.bh, tap(fn));
+    });
 
-    // —— 本局携带的道具 ——
-    $('carryRow').innerHTML = ITEM_KEYS.map((k) => {
-      const it = ITEMS[k];
+    // —— “点击开始”的区域（文字在独立图层里）——
+    L.hot(st.L + 84, g.tTop, W - st.L - st.R - 84, Math.max(1, g.tBottom - g.tTop), tap(() => this.startGame()));
+
+    // —— 底部：从下往上依次是升级卡片、携带道具、角色切换 ——
+    const margin = 8;
+    const cardW = (W - st.L - st.R - margin * 2 - 18) / 4;
+    const cardH = this.drawUpgrade(this.mctx, null, 'sling', 0, 0, cardW, short);
+    const upgTop = H - st.B - 10 - cardH;
+    UPGRADE_KEYS.forEach((k, i) => this.drawUpgrade(c, L, k, st.L + margin + i * (cardW + 6), upgTop, cardW, short));
+
+    // 本局携带的道具
+    const chipsY = upgTop - 40;
+    const chips = ITEM_KEYS.map((k) => {
       const n = save.items[k];
       const on = save.carry[k] && n > 0;
-      return `<button class="carry-chip ${on ? 'on' : ''} ${n ? '' : 'empty'}" data-k="${k}">
-        <span class="ci">${it.icon}</span><span class="cn">${n ? '×' + n : '去购买'}</span><span class="ck">${on ? '✓' : ''}</span></button>`;
-    }).join('');
-    $('carryRow').querySelectorAll('.carry-chip').forEach((b) =>
-      b.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const k = b.dataset.k;
-        if (save.items[k] <= 0) {
-          this.shopTab = 'items';
-          this.openShop();
-          return;
-        }
-        save.carry[k] = !save.carry[k];
-        persist();
-        this.renderHub();
-      })
-    );
+      const items = [
+        { t: 'emoji', s: ITEMS[k].icon, size: 18 }, { t: 'gap', size: 4 },
+        { t: 'text', s: n ? `×${n}` : '去购买', size: n ? 14 : 12, color: n ? '#ffffff' : '#ffe082' },
+        { t: 'gap', size: 4 }, { t: 'check', size: 16, on },
+      ];
+      return { k, items, w: rowWidth(c, items) + 20, on, empty: !n };
+    });
+    const chipsW = chips.reduce((sum, chip) => sum + chip.w, 0) + 8 * (chips.length - 1);
+    let cx = (W - chipsW) / 2;
+    chips.forEach((chip) => {
+      c.save();
+      if (chip.empty) c.globalAlpha = 0.8;
+      box(c, cx, chipsY, chip.w, 30, 15, chip.on ? 'rgba(20, 90, 60, .6)' : 'rgba(20, 35, 60, .45)', chip.on ? { border: 2, borderColor: '#69f0ae' } : {});
+      row(c, chip.items, cx + chip.w / 2, chipsY + 15);
+      c.restore();
+      L.hot(cx, chipsY, chip.w, 30, tap(() => this.toggleCarry(chip.k)));
+      cx += chip.w + 8;
+    });
+    text(c, '本局携带', W / 2, chipsY - 12, { size: 12, outline: false, weight: 800, color: '#24476e' });
 
-    // —— 升级卡片：品阶越高，卡片边框和底色越华丽；弹弓图标随外观进化 ——
-    $('upgradeRow').innerHTML = UPGRADE_KEYS.map((k) => {
-      const u = UPGRADES[k];
-      const lv = save.upgrades[k];
-      const max = lv >= u.max;
-      const cost = max ? 0 : upgradeCost(k, lv);
-      const ti = tierIndex(lv);
-      const pips = Array.from({ length: u.max }, (_, i) => `<i class="${i < lv ? 'on' : ''}"></i>`).join('');
-      const icon = k === 'sling' ? slingIcon(slingTier(lv)) : UPG_ICON[k];
-      const desc = k === 'sling' ? slingTier(lv).name : u.desc;
-      return `<div class="upg upg-${k} t${ti}">
-        <div class="upg-head"><b>${u.name}</b><span class="lv">${lv}</span></div>
-        <div class="upg-icon">${icon}${ti > 0 ? `<em class="tier-tag">${TIER_NAMES[ti]}</em>` : ''}</div>
-        <div class="upg-desc">${desc}</div>
-        <div class="pips">${pips}</div>
-        <button class="upg-btn ${max ? 'max' : canAfford(cost) ? '' : 'poor'}" data-k="${k}">
-          ${max ? '已满级' : `升级<span class="cost"><i class="coin-ico"></i>${cost}</span>`}
-        </button></div>`;
-    }).join('');
-    $('upgradeRow').querySelectorAll('.upg-btn').forEach((b) =>
-      b.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.buyUpgrade(b.dataset.k);
-      })
-    );
+    // 角色切换：左右箭头 + 中间的名字
+    const owned = this.ownedChars();
+    const cur = CAT_SKINS.find((x) => x.id === save.equipped.cat) || CAT_SKINS[0];
+    const nameW = Math.max(150, measure(c, cur.name, 16) + 32);
+    const ay = chipsY - 26 - 21;
+    const grey = owned.length < 2; // 只有一个角色：箭头变灰
+    for (const dir of [-1, 1]) {
+      const ax = W / 2 + dir * (nameW / 2 + 10 + 20);
+      c.save();
+      if (grey) c.globalAlpha = 0.45;
+      box(c, ax - 20, ay - 20, 40, 40, 20, '#6f9fd6');
+      box(c, ax - 20, ay - 20, 40, 37, 20, ['#ffffff', '#d6ecff']);
+      text(c, dir < 0 ? '‹' : '›', ax, ay - 2, { size: 28, outline: false, color: '#1b4a80' });
+      c.restore();
+      if (!grey) L.hot(ax - 20, ay - 20, 40, 40, tap(() => this.switchChar(dir)));
+    }
+    box(c, W / 2 - nameW / 2, ay - 21, nameW, 42, 21, 'rgba(20, 35, 60, .55)');
+    text(c, cur.name, W / 2, ay - 7, { size: 16, outline: false });
+    text(c, `${owned.indexOf(cur) + 1}/${owned.length}`, W / 2, ay + 11, { size: 10, outline: false, weight: 800, color: 'rgba(255, 255, 255, .8)' });
+  }
+
+  /**
+   * 画一张升级卡片；L 为空时只算高度（用来排版）
+   * @param {string} k 升级项 @param {boolean} short 矮屏（去掉说明、图标格压扁）
+   * @returns {number} 卡片高度
+   */
+  drawUpgrade(c, L, k, x, y, w, short) {
+    const u = UPGRADES[k];
+    const lv = save.upgrades[k];
+    const max = lv >= u.max;
+    const cost = max ? 0 : upgradeCost(k, lv);
+    const ti = tierIndex(lv);
+    const style = TIER_STYLE[ti];
+    const ix = x + 5, iw = w - 10; // 图标格子和按钮的左右范围
+    const iconH = (iw - 3) / (short ? 2.2 : 1.5);
+    const btnH = max ? 36 : 38;
+    const headY = y + 19;
+    const iconY = y + 33;
+    const descH = short ? 0 : 14;
+    const pipsY = iconY + iconH + descH + 4;
+    const btnY = pipsY + 7 + 5;
+    const h = btnY + btnH + 9;
+
+    // —— 卡片 ——
+    box(c, x, y, w, h, 14, style.bg || ['#5d8fd0', '#3c66a6'], { border: 3, borderColor: style.border, shadow: 'rgba(0, 0, 0, .2)' });
+    // 名称 + 等级圆点
+    const nameW = measure(c, u.name, 15);
+    const nx = x + w / 2 - (nameW + 26) / 2;
+    text(c, u.name, nx, headY, { size: 15, outline: false, align: 'left' });
+    circle(c, nx + nameW + 15, headY, 11, '#1d3866');
+    text(c, String(lv), nx + nameW + 15, headY, { size: 12, outline: false });
+
+    // —— 图标格子（弹弓的图标会跟着外观进化）——
+    box(c, ix, iconY, iw, iconH, 10, style.icon || ['#ffffff', '#dcebfa']);
+    upgradeIcon(c, k, ix + iw / 2, iconY + iconH / 2, Math.min(iw * 0.8, iconH * 0.9), slingTier(lv));
+    if (ti > 0) {
+      // 品阶角标
+      const tagW = measure(c, TIER_NAMES[ti], 9) + 10;
+      box(c, ix + iw - tagW - 3, iconY + 3, tagW, 15, 6, style.tag);
+      text(c, TIER_NAMES[ti], ix + iw - tagW / 2 - 3, iconY + 11, { size: 9, outline: false });
+    }
+    if (!short) text(c, k === 'sling' ? slingTier(lv).name : u.desc, x + w / 2, iconY + iconH + 7, { size: 10, outline: false, weight: 700, color: 'rgba(255, 255, 255, .88)' });
+
+    // —— 等级刻度 ——
+    const pipGap = 2;
+    const pw = Math.min(8, (iw - pipGap * (u.max - 1)) / u.max);
+    const pipTotal = pw * u.max + pipGap * (u.max - 1);
+    for (let i = 0; i < u.max; i++) {
+      box(c, x + w / 2 - pipTotal / 2 + i * (pw + pipGap), pipsY, pw, 7, 2, i < lv ? PIP_ON[k] : '#1d3866');
+    }
+
+    // —— 升级按钮 ——
+    c.save();
+    if (!max && !canAfford(cost)) c.globalAlpha = 0.7; // 买不起：变暗
+    if (max) {
+      box(c, ix, btnY, iw, btnH, 10, '#607d8b');
+      text(c, '已满级', x + w / 2, btnY + btnH / 2, { size: 14 });
+    } else {
+      box(c, ix, btnY, iw, btnH, 10, 'rgba(0, 0, 0, .3)'); // 底边
+      box(c, ix, btnY, iw, btnH - 4, 10, UPG_BTN[k]);
+      text(c, '升级', x + w / 2, btnY + 9, { size: 14 });
+      const costW = 13 + 2 + measure(c, String(cost), 13);
+      coin(c, x + w / 2 - costW / 2 + 6.5, btnY + 25, 6.5);
+      text(c, String(cost), x + w / 2 - costW / 2 + 15, btnY + 25, { size: 13, align: 'left' });
+    }
+    c.restore();
+    hot(L, ix, btnY, iw, btnH, tap(() => this.buyUpgrade(k)));
+    return h;
   }
 
   /** 已拥有的角色列表（按商店顺序） */
@@ -280,7 +357,7 @@ export class UI {
   switchChar(dir) {
     const owned = this.ownedChars();
     if (owned.length < 2) {
-      hud.toast('去商店解锁更多角色吧', 'gold');
+      this.hud.toast('去商店解锁更多角色吧', 'gold');
       return;
     }
     const i = owned.findIndex((c) => c.id === save.equipped.cat);
@@ -289,7 +366,19 @@ export class UI {
     persist();
     this.game.rebuildCat();
     sfx.buy();
-    this.renderHub();
+    this.hubLayer.invalidate();
+  }
+
+  /** 主页上勾选/取消“本局携带”某个道具；没有库存就去商店 */
+  toggleCarry(k) {
+    if (save.items[k] <= 0) {
+      this.shopTab = 'items';
+      this.openShop();
+      return;
+    }
+    save.carry[k] = !save.carry[k];
+    persist();
+    this.hubLayer.invalidate();
   }
 
   /**
@@ -302,172 +391,336 @@ export class UI {
     const cost = upgradeCost(k, lv);
     if (!spend(cost)) {
       sfx.error();
-      this.flashCoins();
+      this.shake(this.hubLayer);
       return;
     }
     const before = slingTier(lv);
     save.upgrades[k]++;
     persist();
-    trackDaily('upgrade', 1);
+    this.task('upgrade');
     sfx.buy();
     // 弹弓升级：立刻换上新外观；跨过品阶门槛时额外提示
     if (k === 'sling') {
       this.game.refreshSling();
       const after = slingTier(save.upgrades.sling);
-      if (after !== before) hud.toast(`弹弓进化：${after.name}！`, 'gold');
+      if (after !== before) this.hud.toast(`弹弓进化：${after.name}！`, 'gold');
     }
-    this.renderHub();
-    const card = document.querySelector(`.upg-${k}`);
-    if (card) card.classList.add('pop');
+    this.hubLayer.invalidate();
   }
 
-  /** 金币不足时让金币数字抖一下 */
-  flashCoins() {
-    document.querySelectorAll('.pill.coin').forEach((p) => {
-      p.classList.remove('shake');
-      void p.offsetWidth;
-      p.classList.add('shake');
-    });
+  /** 记一笔每日任务；有任务刚好达标时弹提示 */
+  task(key) {
+    if (trackDaily(key, 1)) this.hud.toast('每日任务完成！去主页领奖', 'good');
+  }
+
+  /** 金币不够时让一块界面左右抖一下（只动贴图，不重画） */
+  shake(L) {
+    this.kit.tween(0.4, (k) => { L.dx = Math.sin(k * Math.PI * 4) * 6 * (1 - k); });
   }
 
   // -----------------------------------------------------------
   // 选关：每章一张主题卡片
   // -----------------------------------------------------------
 
-  /** 打开选关面板 */
   openLevels() {
-    $('hub').classList.remove('show');
-    const list = $('levelList');
-    list.innerHTML = CHAPTERS.map((ch, ci) => {
+    this.showHub(false);
+    this.levelsLayer.visible = true;
+    this.scrollLevelsToCurrent();
+  }
+
+  closeLevels() {
+    this.levelsLayer.visible = false;
+    this.showHub(true);
+  }
+
+  /**
+   * 选中某一关并回到主页
+   * @param {number} id 关卡号
+   */
+  pickLevel(id) {
+    save.current = id;
+    persist();
+    this.closeLevels();
+    this.game.loadLevel(id);
+  }
+
+  /** 让选关列表滚到当前关卡所在的那一章（下一次绘制时生效） */
+  scrollLevelsToCurrent() {
+    const ci = Math.floor((this.game.levelId - 1) / PER_CHAPTER);
+    this.levelsScrollTo = Math.max(0, ci * CHAPTER_H - 60);
+    this.levelsLayer.invalidate();
+  }
+
+  paintLevels() {
+    const L = this.levelsLayer;
+    const c = L.ctx;
+    const st = this.kit.size;
+    const W = st.W;
+
+    // 背景和顶部栏
+    const bg = c.createLinearGradient(0, 0, 0, st.H);
+    bg.addColorStop(0, '#8fd0f5');
+    bg.addColorStop(0.45, '#d6eeff');
+    bg.addColorStop(1, '#eef8ff');
+    c.fillStyle = bg;
+    c.fillRect(0, 0, W, st.H);
+    roundButton(c, 14 + 23, st.T + 33, 23, '‹', { size: 28 });
+    L.hot(14, st.T + 10, 46, 46, tap(() => this.closeLevels()));
+    text(c, '选择关卡', W / 2, st.T + 33, { size: 26 });
+
+    // 章节卡片列表（可以上下滚动）
+    const top = st.T + 68;
+    const sc = L.scroll('list', 0, top, W, st.H - top, CHAPTERS.length * CHAPTER_H + 20 + st.B);
+    if (this.levelsScrollTo != null) {
+      sc.offset = Math.min(sc.max, this.levelsScrollTo);
+      this.levelsScrollTo = null;
+    }
+    c.save();
+    c.beginPath();
+    c.rect(0, top, W, st.H - top);
+    c.clip();
+    c.translate(0, top - sc.offset);
+    this.drawChapters(c, L, 14, W - 28);
+    c.restore();
+    L.endScroll();
+  }
+
+  /**
+   * 依次画出 15 张章节卡片
+   * @param {number} x 卡片左边缘 @param {number} w 卡片宽度（y 从 0 开始往下排）
+   */
+  drawChapters(c, L, x, w) {
+    const gw = (w - 20 - 16) / 3; // 每个关卡格子的宽度
+    const max = PER_CHAPTER * 3;
+    CHAPTERS.forEach((ch, ci) => {
       const first = ci * PER_CHAPTER + 1;
-      const chLocked = first > save.unlocked;
+      const lockedCh = first > save.unlocked;
+      const y = ci * CHAPTER_H;
       let got = 0;
-      const btns = Array.from({ length: PER_CHAPTER }, (_, k) => {
+      const cells = [];
+      for (let k = 0; k < PER_CHAPTER; k++) {
         const id = first + k;
-        const locked = id > save.unlocked;
-        const st = save.stars[id] || 0;
-        got += st;
-        const stars = [0, 1, 2].map((i) => `<i class="${i < st ? 'on' : ''}">★</i>`).join('');
-        const cls = `lv-btn ${locked ? 'locked' : ''} ${id === this.game.levelId ? 'cur' : ''} ${st === 3 ? 'perfect' : ''}`;
-        return `<button class="${cls}" data-id="${id}" ${locked ? 'disabled' : ''}>
-          <span class="lv-badge">${locked ? '🔒' : `<span class="num">${id}</span>`}</span>
-          <span class="stars">${stars}</span></button>`;
-      }).join('');
-      const max = PER_CHAPTER * 3;
-      return `<section class="chapter ${chLocked ? 'ch-locked' : ''} ${ch.night ? 'night' : ''}" style="--c1:${ch.card[0]};--c2:${ch.card[1]}">
-        <header class="ch-head">
-          <span class="ch-icon">${ch.icon}</span>
-          <div class="ch-name"><small>第 ${ch.id} 章</small><b>${ch.name}</b></div>
-          <span class="ch-stars">★ ${got}/${max}</span>
-        </header>
-        <div class="ch-prog"><i style="width:${(got / max) * 100}%"></i></div>
-        <div class="lv-grid">${btns}</div>
-        ${chLocked ? `<div class="ch-lock">🔒 通关第 ${first - 1} 关解锁</div>` : ''}
-      </section>`;
-    }).join('');
-    list.querySelectorAll('.lv-btn:not(.locked)').forEach((b) =>
-      b.addEventListener('click', () => {
-        const id = Number(b.dataset.id);
-        save.current = id;
-        persist();
-        $('levels').classList.remove('show');
-        this.game.loadLevel(id);
-        this.toHub();
-      })
-    );
-    $('levels').classList.add('show');
-    // 自动滚动到当前关卡所在的章节
-    const cur = list.querySelector('.lv-btn.cur');
-    if (cur) cur.closest('.chapter').scrollIntoView({ block: 'center' });
+        const stars = save.stars[id] || 0;
+        got += stars;
+        cells.push({ id, stars, locked: id > save.unlocked });
+      }
+
+      // —— 卡片底和头部 ——
+      c.save();
+      c.beginPath();
+      roundRect(c, x, y, w, CHAPTER_H - 16, 22);
+      c.clip();
+      c.fillStyle = ch.night ? 'rgba(30, 40, 80, .8)' : 'rgba(255, 255, 255, .78)';
+      c.fillRect(x, y, w, CHAPTER_H - 16);
+      c.fillStyle = diagOf(c, ch.card, x, y, w, 64);
+      c.fillRect(x, y, w, 64);
+      box(c, x + 14, y + 10, 44, 44, 14, 'rgba(255, 255, 255, .3)');
+      emoji(c, ch.icon, x + 36, y + 32, 26);
+      text(c, `第 ${ch.id} 章`, x + 68, y + 23, { size: 11, outline: false, weight: 800, align: 'left', color: 'rgba(255, 255, 255, .9)' });
+      text(c, ch.name, x + 68, y + 43, { size: 20, outline: false, shadow: 2, align: 'left' });
+      const stTxt = `★ ${got}/${max}`;
+      const pw = measure(c, stTxt, 14) + 20;
+      box(c, x + w - 14 - pw, y + 18, pw, 28, 14, 'rgba(0, 0, 0, .22)');
+      text(c, stTxt, x + w - 14 - pw / 2, y + 33, { size: 14, outline: false, color: '#ffe082' });
+      // 这一章的星星进度线
+      c.fillStyle = 'rgba(0, 0, 0, .08)';
+      c.fillRect(x, y + 64, w, 5);
+      c.fillStyle = diagOf(c, ['#ffd54f', '#ff9800'], x, 0, x + w, 0);
+      c.fillRect(x, y + 64, (w * got) / max, 5);
+      c.restore();
+
+      // —— 关卡圆徽章（3 列 × 2 行）——
+      c.save();
+      if (lockedCh) c.globalAlpha = 0.55; // 还没解锁的章节整体变暗
+      cells.forEach((cell, k) => {
+        const cx = x + 10 + (k % 3) * (gw + 8) + gw / 2;
+        const cy = y + 117 + Math.floor(k / 3) * 98;
+        if (cell.id === this.game.levelId) circle(c, cx, cy, 38, 'rgba(255, 213, 79, .55)'); // 当前关卡外面一圈光
+        circle(c, cx, cy + 4, 32, 'rgba(0, 0, 0, .18)'); // 底下的影子
+        circle(c, cx, cy, 32, cell.locked ? ['#cfd8dc', '#90a4ae'] : ch.card, { border: 4, borderColor: cell.stars === 3 ? '#ffd54f' : '#ffffff' });
+        for (let i = 0; i < 3; i++) star(c, cx + (i - 1) * 17, cy + 47, 14, i < cell.stars);
+        if (cell.locked) {
+          emoji(c, '🔒', cx, cy, 22);
+          return;
+        }
+        circle(c, cx - 10, cy - 14, 13, 'rgba(255, 255, 255, .45)'); // 左上角的高光
+        text(c, String(cell.id), cx, cy, { size: 26 });
+        L.hot(cx - gw / 2, cy - 36, gw, 108, tap(() => this.pickLevel(cell.id)));
+      });
+      c.restore();
+      if (!lockedCh) return;
+
+      // 没解锁的章节：中间盖一条说明
+      const tip = `通关第 ${first - 1} 关解锁`;
+      const tw = 19 + 6 + measure(c, tip, 14) + 28;
+      const ty = y + 69 + (CHAPTER_H - 16 - 69) * 0.62 - 16;
+      box(c, x + w / 2 - tw / 2, ty, tw, 32, 16, 'rgba(20, 35, 60, .78)');
+      emoji(c, '🔒', x + w / 2 - tw / 2 + 19, ty + 16, 17);
+      text(c, tip, x + w / 2 - tw / 2 + 26, ty + 17, { size: 14, align: 'left' });
+    });
   }
 
   // -----------------------------------------------------------
-  // 商店
+  // 商店（底部抽屉，上方能看到角色在转圈展示）
   // -----------------------------------------------------------
 
-  /** 打开商店（底部抽屉，上方能看到角色在转圈展示） */
   openShop() {
-    $('hub').classList.remove('show');
-    $('shop').classList.add('show');
+    this.showHub(false);
     this.game.previewSpin = true;
     this.preview = null;
-    this.renderShop();
+    this.shopLayer.visible = true;
+    this.shopLayer.invalidate();
   }
 
   /** 关闭商店：恢复已装备的外观 */
   closeShop() {
-    $('shop').classList.remove('show');
+    this.shopLayer.visible = false;
     this.game.previewSpin = false;
     if (this.preview) this.game.rebuildCat();
     this.preview = null;
-    $('hub').classList.add('show');
-    this.renderHub();
+    this.showHub(true);
   }
 
-  /** 渲染商店内容 */
-  renderShop() {
-    this.refreshCoins();
-    document.querySelectorAll('#shop .tab').forEach((t) => t.classList.toggle('on', t.dataset.tab === this.shopTab));
-    const list = $('shopList');
-    if (this.shopTab === 'items') {
-      list.innerHTML = ITEM_KEYS.map((k) => {
-        const it = ITEMS[k];
-        return `<div class="shop-card item">
-          <div class="sc-icon">${it.icon}</div>
-          <div class="sc-info"><b>${it.name}</b><small>${it.desc}</small><small class="own">拥有 ×${save.items[k]}</small></div>
-          <button class="buy-btn ${canAfford(it.price) ? '' : 'poor'}" data-k="${k}"><i class="coin-ico"></i>${it.price}</button></div>`;
-      }).join('');
-      list.querySelectorAll('.buy-btn').forEach((b) => b.addEventListener('click', () => this.buyItem(b.dataset.k)));
-      return;
-    }
-    const kind = this.shopTab; // 'cat'（角色） | 'ski'（雪板）
+  /**
+   * 切换商店标签页
+   * @param {'items'|'cat'|'ski'} tab 道具 / 角色 / 雪板
+   */
+  setShopTab(tab) {
+    this.shopTab = tab;
+    this.shopLayer.invalidate();
+  }
+
+  /** 商店：圆角抽屉 + 顶部一栏（金币、标题、关闭）+ 三个标签页，下面的内容可以滚动 */
+  paintShop() {
+    const L = this.shopLayer;
+    const c = L.ctx;
+    const st = this.kit.size;
+    const W = st.W, sh = L.h;
+
+    // 抽屉底：只有上面两个角是圆的
+    c.beginPath();
+    c.moveTo(0, 26);
+    c.arcTo(0, 0, 24, 0, 24);
+    c.lineTo(W - 24, 0);
+    c.arcTo(W, 0, W, 26, 24);
+    c.lineTo(W, sh);
+    c.lineTo(0, sh);
+    c.closePath();
+    const bg = c.createLinearGradient(0, 0, 0, sh);
+    bg.addColorStop(0, '#5d8fd0');
+    bg.addColorStop(1, '#3c66a6');
+    c.fillStyle = bg;
+    c.fill();
+    c.beginPath(); // 顶边一道深色描边
+    c.moveTo(24, 2);
+    c.lineTo(W - 24, 2);
+    c.strokeStyle = '#2a4f86';
+    c.lineWidth = 4;
+    c.stroke();
+
+    // 顶部一栏
+    pill(c, 12, 34, [{ t: 'coin', size: 14 }, { t: 'gap', size: 3 }, { t: 'text', s: coinText(), size: 15 }], { h: 26, padX: 10, padL: 6, align: 'left' });
+    text(c, '商店', W / 2, 34, { size: 24 });
+    roundButton(c, W - 30, 32, 18, '✕', { size: 16 });
+    L.hot(W - 48, 14, 36, 36, tap(() => this.closeShop()));
+
+    // 标签页
+    const tabs = [['items', '道具'], ['cat', '角色'], ['ski', '雪板外观']];
+    const tabW = (W - 24 - 12) / 3;
+    tabs.forEach(([id, label], i) => {
+      const x = 12 + i * (tabW + 6);
+      const on = this.shopTab === id;
+      box(c, x, 62, tabW, 36, 12, on ? '#ffffff' : 'rgba(0, 0, 0, .2)');
+      text(c, label, x + tabW / 2, 81, { size: 15, outline: false, color: on ? '#1b4a80' : '#cfe0ff' });
+      L.hot(x, 62, tabW, 36, tap(() => this.setShopTab(id)));
+    });
+
+    // 下面的内容
+    const top = 108;
+    const vw = W - 24;
+    const kind = this.shopTab; // 'items'（道具）| 'cat'（角色）| 'ski'（雪板）
+    const contentH = kind === 'items' ? ITEM_KEYS.length * 82 - 8 : Math.ceil((kind === 'cat' ? CAT_SKINS : SKI_SKINS).length / 3) * 148 + 40;
+    const sc = L.scroll('body', 12, top, vw, sh - top, contentH);
+    c.save();
+    c.beginPath();
+    c.rect(12, top, vw, sh - top);
+    c.clip();
+    c.translate(12, top - sc.offset);
+    if (kind === 'items') this.paintShopItems(c, L, vw);
+    else this.paintShopSkins(c, L, vw, kind);
+    c.restore();
+    L.endScroll();
+  }
+
+  /** 道具标签页：每个道具一张白卡片 */
+  paintShopItems(c, L, w) {
+    ITEM_KEYS.forEach((k, i) => {
+      const it = ITEMS[k];
+      const y = i * 82;
+      box(c, 0, y, w, 74, 16, '#ffffff');
+      box(c, 10, y + 10, 54, 54, 14, '#e3f2fd');
+      emoji(c, it.icon, 37, y + 37, 32);
+      text(c, it.name, 74, y + 22, { size: 17, outline: false, color: '#1b3b66', align: 'left' });
+      text(c, it.desc, 74, y + 41, { size: 12, outline: false, weight: 700, color: '#5a7290', align: 'left' });
+      text(c, `拥有 ×${save.items[k]}`, 74, y + 58, { size: 12, outline: false, weight: 700, color: '#2e7d32', align: 'left' });
+      // 购买按钮
+      const bw = 36 + measure(c, String(it.price), 16);
+      const bx = w - 10 - bw, by = y + 17;
+      c.save();
+      if (!canAfford(it.price)) c.globalAlpha = 0.6;
+      box(c, bx, by, bw, 40, 12, '#c67100');
+      box(c, bx, by, bw, 36, 12, ['#ffd54f', '#ffa000']);
+      coin(c, bx + 19, by + 18, 7);
+      text(c, String(it.price), bx + 30, by + 18, { size: 16, align: 'left', shadow: 0 });
+      c.restore();
+      L.hot(bx, by, bw, 40, tap(() => this.buyItem(k)));
+    });
+  }
+
+  /**
+   * 角色 / 雪板标签页：三列的小卡片
+   * @param {'cat'|'ski'} kind
+   */
+  paintShopSkins(c, L, w, kind) {
     const skins = kind === 'cat' ? CAT_SKINS : SKI_SKINS;
     const stars = totalStars();
-    list.innerHTML = `<div class="skin-grid">${skins
-      .map((s) => {
-        const owned = save.owned[kind].includes(s.id);
-        const equipped = save.equipped[kind] === s.id;
-        const previewing = this.preview && this.preview.kind === kind && this.preview.id === s.id;
-        let action;
-        if (equipped) action = '<span class="tag on">使用中</span>';
-        else if (owned) action = '<span class="tag">点击装备</span>';
-        else if (s.needStars) action = `<span class="tag ${stars >= s.needStars ? 'ok' : 'lock'}">⭐${s.needStars} 解锁</span>`;
-        else action = `<span class="tag price ${canAfford(s.price) ? '' : 'poor'}"><i class="coin-ico"></i>${s.price}</span>`;
-        return `<button class="skin-card ${equipped ? 'eq' : ''} ${previewing ? 'pv' : ''}" data-id="${s.id}">
-          ${this.swatch(kind, s)}<b>${s.name}</b>${action}</button>`;
-      })
-      .join('')}</div>
-      <div class="skin-tip">点击${kind === 'cat' ? '角色' : '雪板'}可在上方预览；再点一次购买或装备</div>`;
-    list.querySelectorAll('.skin-card').forEach((b) => b.addEventListener('click', () => this.onSkin(kind, b.dataset.id)));
-    if (kind === 'cat') this.fillThumbs(list);
-  }
-
-  /**
-   * 角色头像：用 3D 模型渲染成小图片。第一次生成要一点时间，
-   * 所以每帧只生成一个，避免打开商店时卡顿
-   * @param {HTMLElement} list 商店列表容器
-   */
-  fillThumbs(list) {
-    const imgs = [...list.querySelectorAll('img.thumb:not([src])')];
-    const step = () => {
-      const img = imgs.shift();
-      if (!img || !img.isConnected) return;
-      img.src = this.game.thumb(img.dataset.id);
-      requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  }
-
-  /**
-   * 外观小图：角色用 3D 头像（已缓存的直接显示），雪板用 CSS 画的小图
-   * @param {'cat'|'ski'} kind 类型 @param {object} s 外观配置
-   */
-  swatch(kind, s) {
-    if (kind === 'cat') {
-      const src = this.game.thumbCached(s.id);
-      return `<span class="sw-thumb"><img class="thumb" data-id="${s.id}" ${src ? `src="${src}"` : ''} alt="" /></span>`;
-    }
-    return `<span class="sw-ski sw-${s.pattern}" style="--c:${hex(s.color)}"><i></i><i></i></span>`;
+    const gap = 8, cw = (w - gap * 2) / 3, ch = 140;
+    skins.forEach((s, i) => {
+      const x = (i % 3) * (cw + gap), y = Math.floor(i / 3) * (ch + gap);
+      const owned = save.owned[kind].includes(s.id);
+      const equipped = save.equipped[kind] === s.id;
+      const previewing = this.preview && this.preview.kind === kind && this.preview.id === s.id;
+      // 白卡片；使用中 / 预览中时描一圈彩色边
+      box(c, x, y, cw, ch, 16, '#ffffff', equipped || previewing ? { border: 3, borderColor: equipped ? '#00c853' : '#ffb300' } : {});
+      if (kind === 'cat') swatch(c, this.game.thumbCached(s.id), x + (cw - 66) / 2, y + 10, 66);
+      else skiSwatch(c, x + cw / 2, y + 43, 58, s);
+      text(c, s.name, x + cw / 2, y + 92, { size: 13, outline: false, color: '#1b3b66' });
+      // 底部的小标签：使用中 / 点击装备 / 星星解锁 / 价格
+      let items, bg, color;
+      if (equipped) {
+        items = [{ t: 'text', s: '使用中', size: 12 }];
+        bg = '#00c853';
+        color = '#ffffff';
+      } else if (owned) {
+        items = [{ t: 'text', s: '点击装备', size: 12 }];
+        bg = '#e3f2fd';
+        color = '#1b4a80';
+      } else if (s.needStars) {
+        const ok = stars >= s.needStars;
+        items = [{ t: 'emoji', s: '⭐', size: 13 }, { t: 'gap', size: 2 }, { t: 'text', s: `${s.needStars} 解锁`, size: 12 }];
+        bg = ok ? '#fff3c4' : '#eceff1';
+        color = ok ? '#b26a00' : '#78909c';
+      } else {
+        items = [{ t: 'coin', size: 12 }, { t: 'gap', size: 2 }, { t: 'text', s: String(s.price), size: 12 }];
+        bg = '#fff3c4';
+        color = canAfford(s.price) ? '#8a4b00' : '#b0bec5';
+      }
+      const tw = rowWidth(c, items) + 16;
+      box(c, x + cw / 2 - tw / 2, y + 106, tw, 20, 10, bg);
+      row(c, items.map((it) => (it.t === 'text' ? { ...it, color } : it)), x + cw / 2, y + 116);
+      L.hot(x, y, cw, ch, tap(() => this.onSkin(kind, s.id)));
+    });
+    text(c, `点击${kind === 'cat' ? '角色' : '雪板'}可在上方预览；再点一次购买或装备`, w / 2, Math.ceil(skins.length / 3) * 148 + 16, { size: 12, outline: false, weight: 700, color: '#cfe0ff' });
   }
 
   /**
@@ -475,8 +728,7 @@ export class UI {
    * @param {'cat'|'ski'} kind @param {string} id
    */
   onSkin(kind, id) {
-    const list = kind === 'cat' ? CAT_SKINS : SKI_SKINS;
-    const s = list.find((x) => x.id === id);
+    const s = (kind === 'cat' ? CAT_SKINS : SKI_SKINS).find((x) => x.id === id);
     const owned = save.owned[kind].includes(id);
     const isPreviewing = this.preview && this.preview.kind === kind && this.preview.id === id;
     /** 买到/解锁后：加入已拥有并装备 */
@@ -498,23 +750,21 @@ export class UI {
     } else if (!isPreviewing) {
       // 未拥有：先预览
       this.preview = { kind, id };
-      const catId = kind === 'cat' ? id : save.equipped.cat;
-      const skiId = kind === 'ski' ? id : save.equipped.ski;
-      this.game.rebuildCat(catId, skiId);
+      this.game.rebuildCat(kind === 'cat' ? id : save.equipped.cat, kind === 'ski' ? id : save.equipped.ski);
     } else if (s.needStars) {
       // 星星解锁款
       if (totalStars() >= s.needStars) obtain();
       else {
         sfx.error();
-        hud.toast(`还需要 ${s.needStars - totalStars()} 颗星`, 'bad');
+        this.hud.toast(`还需要 ${s.needStars - totalStars()} 颗星`, 'bad');
       }
     } else if (spend(s.price)) {
       obtain();
     } else {
       sfx.error();
-      this.flashCoins();
+      this.shake(this.shopLayer);
     }
-    this.renderShop();
+    this.shopLayer.invalidate();
   }
 
   /**
@@ -525,126 +775,198 @@ export class UI {
     const it = ITEMS[k];
     if (!spend(it.price)) {
       sfx.error();
-      this.flashCoins();
+      this.shake(this.shopLayer);
       return;
     }
     save.items[k]++;
     save.carry[k] = true; // 买了默认带上
     persist();
     sfx.buy();
-    this.renderShop();
+    this.shopLayer.invalidate();
+  }
+
+  /** 还有角色的头像没渲染出来就渲染一张（返回 true 表示渲染了） */
+  fillThumb() {
+    const s = CAT_SKINS.find((x) => !this.game.thumbCached(x.id));
+    if (!s) return false;
+    this.game.thumb(s.id);
+    return true;
   }
 
   // -----------------------------------------------------------
-  // 每日福利：签到 + 任务
+  // 弹窗
   // -----------------------------------------------------------
 
-  /** 打开每日福利弹窗 */
-  openDaily() {
-    ensureDaily();
-    this.renderDaily();
-    this.openModal('daily');
-  }
-
-  /** 渲染签到格子和任务列表 */
-  renderDaily() {
-    const day = signinDay(); // 下一次签到是本轮第几天（0~6）
-    const can = canSignin();
-    // 今天已签过时，“今天”那格是刚签完的前一格
-    const todayIdx = can ? day : (day + SIGNIN_REWARDS.length - 1) % SIGNIN_REWARDS.length;
-    $('signinGrid').innerHTML = SIGNIN_REWARDS.map((r, i) => {
-      // 本轮里在“今天”之前的格子都已领过；今天已签时，今天那格也算已领
-      const claimed = i < todayIdx || (!can && i === todayIdx);
-      const isToday = i === todayIdx;
-      return `<div class="si-cell ${claimed ? 'done' : ''} ${isToday && can ? 'today' : ''} ${i === 6 ? 'big' : ''}">
-        <small>第${i + 1}天</small><div class="si-rw">${rewardHTML(r)}</div>${claimed ? '<i class="si-ok">✓</i>' : ''}</div>`;
-    }).join('');
-    $('signinBtn').disabled = !can;
-    $('signinBtn').textContent = can ? '签到领取' : '今日已签到，明天再来';
-    $('signinTip').textContent = `累计 ${save.signin.count} 天`;
-
-    $('taskList').innerHTML = save.daily.tasks.map((t, i) => {
-      const info = taskInfo(t);
-      const pct = Math.round((t.progress / t.goal) * 100);
-      const btn = t.claimed
-        ? '<button class="btn small ghost" disabled>已领取</button>'
-        : info.done
-          ? `<button class="btn small primary claim" data-i="${i}">领取</button>`
-          : `<span class="task-num">${t.progress}/${t.goal}</span>`;
-      return `<div class="task ${t.claimed ? 'claimed' : ''}">
-        <div class="task-main"><b>${info.text}</b><div class="task-bar"><i style="width:${pct}%"></i></div></div>
-        <div class="task-side"><div class="task-rw">${rewardHTML(info.reward)}</div>${btn}</div></div>`;
-    }).join('');
-    $('taskList').querySelectorAll('.claim').forEach((b) =>
-      b.addEventListener('click', () => {
-        const r = claimTask(Number(b.dataset.i));
-        if (r) {
-          sfx.reward();
-          hud.toast('领取成功！', 'gold');
+  /**
+   * 打开一个弹窗：一层半透明遮罩 + 一张居中的卡片，卡片会“弹”出来
+   * @param {Function} content (ctx, cw, L) => number  在宽 cw 的范围里画出卡片内容，返回内容高度；
+   *                                         L 为 null 时只是量尺寸，不要登记点击区
+   * @param {boolean} scrollable 内容比屏幕高时允许在卡片里滚动
+   * @returns {{dim:object, card:object, repaint:Function}}
+   */
+  openModal(content, scrollable = false) {
+    const kit = this.kit;
+    const s = kit.size;
+    const pad = 20; // 卡片的内边距（18）+ 描边的一半
+    const w = Math.min(s.W * 0.88, 360);
+    const cw = w - pad * 2;
+    const contentH = content(this.mctx, cw, null);
+    const ch = scrollable ? Math.min(contentH, s.H - 60 - pad * 2) : contentH;
+    const h = ch + pad * 2;
+    const dim = kit.layer('modal.dim', { z: 40, solid: { color: '#0a1932', alpha: 0.45 }, block: true });
+    const card = kit.layer('modal.card', {
+      z: 41,
+      block: true,
+      fit: (st) => [(st.W - w) / 2, (st.H - h) / 2, w, h],
+      paint: () => {
+        const c = card.ctx;
+        box(c, 2, 2, w - 4, h - 4, 22, ['#5d8fd0', '#3c66a6'], { border: 4, borderColor: '#ffffff' });
+        c.save();
+        c.translate(pad, pad);
+        card.ox = pad; // 内容是平移过内边距之后画的，点击区要跟着平移
+        card.oy = pad;
+        if (scrollable && contentH > ch) {
+          // 内容比卡片高：只露出卡片这一块，手指拖着滚
+          const sc = card.scroll('body', pad, pad, cw, ch, contentH);
+          c.beginPath();
+          c.rect(0, 0, cw, ch);
+          c.clip();
+          c.translate(0, -sc.offset);
+          content(c, cw, card);
+          card.endScroll();
+        } else {
+          content(c, cw, card);
         }
-        this.renderDaily();
-        this.refreshCoins();
-      })
-    );
+        card.ox = card.oy = 0;
+        c.restore();
+      },
+    });
+    const m = { dim, card, repaint: () => card.invalidate() };
+    this.modals.push(m);
+    // 出场：遮罩淡入，卡片从七成大弹到正常（只动贴图，不重画）
+    dim.alpha = 0;
+    card.alpha = 0;
+    card.zoom = 0.7;
+    kit.tween(0.15, (k) => (dim.alpha = k));
+    kit.tween(0.3, (k) => {
+      card.zoom = 0.7 + 0.3 * popEase(k);
+      card.alpha = Math.min(1, k * 4);
+    });
+    return m;
   }
 
-  /** 点击签到 */
-  doSignin() {
-    const r = claimSignin();
-    if (!r) return;
-    sfx.reward();
-    hud.toast('签到成功！', 'gold');
-    this.renderDaily();
-    this.refreshCoins();
+  closeModal(m) {
+    this.kit.remove(m.dim);
+    this.kit.remove(m.card);
+    this.modals = this.modals.filter((x) => x !== m);
+  }
+
+  /** 关掉最上面的一个弹窗 */
+  closeTop() {
+    if (this.modals.length) this.closeModal(this.modals[this.modals.length - 1]);
+  }
+
+  /** 关掉所有弹窗 */
+  closeAll() {
+    while (this.modals.length) this.closeModal(this.modals[this.modals.length - 1]);
   }
 
   // -----------------------------------------------------------
-  // 暂停 / 设置
+  // 每日福利、设置、重置、口令（内容在 panels.js）
   // -----------------------------------------------------------
 
-  /** 暂停 */
-  pause() {
-    if (this.game.mode !== 'slide' && this.game.mode !== 'aim') return;
-    this.game.setPaused(true);
-    this.openModal('pause');
+  /** 打开每日福利 */
+  openDaily() {
+    const m = this.openModal((c, cw, L) => paintDaily(this, c, cw, L, () => m.repaint()), true);
+    return m;
   }
 
-  /** 继续 */
-  resume() {
-    this.closeModal('pause');
-    this.game.setPaused(false);
+  /** 打开设置 */
+  openSettings() {
+    const m = this.openModal((c, cw, L) => paintSettings(this, c, cw, L, () => m.repaint()));
+    return m;
   }
 
-  /** 渲染设置弹窗 */
-  renderSettings() {
-    $('soundToggle').textContent = save.sound ? '开' : '关';
-    $('soundToggle').classList.toggle('off', !save.sound);
-    $('redeemInput').value = '';
+  /** 二次确认：重置进度 */
+  openConfirm() {
+    this.openModal((c, cw, L) => {
+      let y = 26;
+      text(c, '确定重置？', cw / 2, y, { size: 28 });
+      y += 22 + 16;
+      const lines = wrap(c, '金币、升级、道具、外观和关卡进度都会被清空，无法恢复。', cw - 8, 13);
+      lines.forEach((ln, i) => text(c, ln, cw / 2, y + i * 19, { size: 13, outline: false, weight: 700, color: '#e3f0ff' }));
+      y += (lines.length - 1) * 19 + 13 + 16;
+      button(c, 0, y, cw, 50, '确定重置', 'danger');
+      hot(L, 0, y, cw, 50, tap(() => this.resetProgress()));
+      y += 60;
+      button(c, 0, y, cw, 50, '取消');
+      hot(L, 0, y, cw, 50, tap(() => this.closeTop()));
+      return y + 54;
+    });
   }
 
-  /** 口令兑换：输入内容去掉首尾空格后与 config.REDEEM_CODES 匹配 */
-  redeem() {
-    const input = $('redeemInput');
-    const code = input.value.trim();
-    input.blur(); // 收起手机键盘
+  /** 清空进度，回到第 1 关 */
+  resetProgress() {
+    resetSave();
+    setEnabled(save.sound);
+    this.closeAll();
+    this.game.loadLevel(save.current);
+    this.toHub();
+  }
+
+  /** 弹出输入框让人输口令 */
+  async askRedeem() {
+    const code = await platform.requestText({ title: '口令兑换', placeholder: '输入口令', maxLength: 16 });
+    if (code != null) this.redeem(code);
+  }
+
+  /**
+   * 口令兑换：输入内容去掉首尾空格后与 config.REDEEM_CODES 匹配
+   * @param {string} input 输入的内容
+   */
+  redeem(input) {
+    const code = input.trim();
     if (!code) return;
     const def = REDEEM_CODES[code];
     if (!def) {
       sfx.error();
-      hud.toast('口令无效', 'bad');
+      this.hud.toast('口令无效', 'bad');
       return;
     }
     if (save.redeemed.includes(code)) {
-      hud.toast('这个口令已经兑换过啦', 'gold');
+      this.hud.toast('这个口令已经兑换过啦', 'gold');
       return;
     }
     if (def.type === 'infinite') save.infinite = true;
     save.redeemed.push(code);
     persist();
     sfx.reward();
-    hud.toast(def.msg, 'gold');
-    input.value = '';
-    this.renderHub();
+    this.hud.toast(def.msg, 'gold');
+    this.refreshCoins();
+  }
+
+  // -----------------------------------------------------------
+  // 暂停
+  // -----------------------------------------------------------
+
+  pause() {
+    if (this.game.mode !== 'slide' && this.game.mode !== 'aim') return;
+    this.game.setPaused(true);
+    const m = this.openModal((c, cw, L) => {
+      let y = 26;
+      text(c, '暂停中', cw / 2, y, { size: 28 });
+      y += 22 + 18;
+      const btn = (label, kind, fn) => {
+        button(c, 0, y, cw, 50, label, kind);
+        hot(L, 0, y, cw, 50, tap(fn));
+        y += 60;
+      };
+      btn('继续', 'primary', () => { this.closeModal(m); this.game.setPaused(false); });
+      btn('重新开始', '', () => { this.closeModal(m); this.game.restart(); });
+      btn('返回主页', 'ghost', () => { this.closeModal(m); this.toHub(); });
+      return y - 10;
+    });
+    return m;
   }
 
   // -----------------------------------------------------------
@@ -656,42 +978,71 @@ export class UI {
    * @param {object} r 结算结果（game.settle 的返回值）
    */
   showResult(r) {
-    hud.show(false);
-    $('resTitle').textContent = REASON_TEXT[r.reason] || '本局结束';
-    $('result').classList.toggle('win', r.finished);
-    // 星星逐个点亮
-    const stars = $('resStars').children;
-    [...stars].forEach((s, i) => {
-      s.classList.remove('on');
-      if (i < r.stars) setTimeout(() => {
-        s.classList.add('on');
-        sfx.star(i);
-      }, 400 + i * 300);
-    });
-    $('resDist').textContent = `${r.dist} / ${r.total} 米`;
-    $('resCoinsPicked').textContent = `×${r.coinCount}`;
-    $('resFish').textContent = `${r.fishCount} / 3`;
-    $('resEarn').textContent = `+${r.coins}`;
-    $('resTip').textContent = r.finished
+    this.hud.show(false);
+    const kit = this.kit;
+    const state = { on: 0 }; // 已经点亮的星星数
+    const tip = r.finished
       ? r.stars < 3
         ? '吃到全部 3 条小鱼干就能拿满三星！'
         : '完美！三星通关！'
       : r.reason === 'fall'
         ? '冲上跳台前速度要够快，也可以升级弹弓、雪板或带上火箭'
         : '用金币升级弹弓和雪板，就能滑得更远！';
-    $('resNext').style.display = r.finished && !r.isLast ? '' : 'none';
-    $('resRetry').classList.toggle('primary', !r.finished);
-    this.openModal('result');
-  }
-
-  /** 下一关 */
-  nextLevel() {
-    this.closeModal('result');
-    const id = Math.min(LEVEL_COUNT, this.game.levelId + 1);
-    save.current = id;
-    persist();
-    this.game.loadLevel(id);
-    this.toHub();
+    const m = this.openModal((c, cw, L) => {
+      let y = 26;
+      text(c, REASON_TEXT[r.reason] || '本局结束', cw / 2, y, { size: 28 });
+      y += 22 + 8;
+      if (r.finished) {
+        // 三颗星，中间那颗抬高一点
+        for (let i = 0; i < 3; i++) {
+          const lit = i < r.stars && i < state.on;
+          text(c, '★', cw / 2 + (i - 1) * 56, y + 24 - (i === 1 ? 10 : 0), { size: 48, outline: false, color: lit ? '#ffd54f' : 'rgba(0, 0, 0, .25)', shadow: lit ? 3 : 0 });
+        }
+        y += 54 + 10;
+      }
+      // 三行数据
+      const rows = [['滑行距离', `${r.dist} / ${r.total} 米`], ['金币', `×${r.coinCount}`], ['小鱼干', `${r.fishCount} / 3`]];
+      box(c, 0, y, cw, 97, 14, 'rgba(0, 0, 0, .18)');
+      rows.forEach(([a, b], i) => {
+        const ry = y + 12 + 14 + i * 27;
+        text(c, a, 14, ry, { size: 16, outline: false, weight: 800, align: 'left' });
+        text(c, b, cw - 14, ry, { size: 16, outline: false, weight: 800, align: 'right' });
+      });
+      y += 97 + 12 + 17;
+      // 这一局赚到的金币
+      const earn = `+${r.coins}`;
+      const ew = 30 + 4 + measure(c, earn, 34);
+      coin(c, cw / 2 - ew / 2 + 15, y, 15);
+      text(c, earn, cw / 2 - ew / 2 + 34, y, { size: 34, outline: false, color: '#ffe082', shadow: 3, align: 'left' });
+      y += 17 + 8 + 13;
+      // 提示语（一行放不下就分两行）
+      const lines = wrap(c, tip, cw - 8, 13);
+      lines.forEach((ln, i) => text(c, ln, cw / 2, y + i * 19, { size: 13, outline: false, weight: 700, color: '#e3f0ff' }));
+      y += (lines.length - 1) * 19 + 13 + 16;
+      // 按钮
+      const btn = (label, kind, fn) => {
+        button(c, 0, y, cw, 50, label, kind);
+        hot(L, 0, y, cw, 50, tap(fn));
+        y += 60;
+      };
+      if (r.finished && !r.isLast) {
+        btn('下一关', 'primary', () => {
+          this.closeModal(m);
+          const id = Math.min(LEVEL_COUNT, this.game.levelId + 1);
+          save.current = id;
+          persist();
+          this.game.loadLevel(id);
+          this.toHub();
+        });
+      }
+      btn('再来一次', r.finished ? '' : 'primary', () => { this.closeModal(m); this.game.restart(); });
+      btn('返回升级', 'ghost', () => { this.closeModal(m); this.toHub(); });
+      return y - 10;
+    });
+    // 星星逐个点亮
+    for (let i = 0; i < r.stars; i++) {
+      kit.after(0.4 + i * 0.3, () => { state.on = i + 1; m.repaint(); sfx.star(i); });
+    }
   }
 }
 

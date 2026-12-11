@@ -126,12 +126,18 @@ export function hasClaimable() {
 }
 
 /**
- * 把奖励转成 HTML 小标签，例如 “🪙120  🚀×1”
+ * 把奖励拆成一行要画的内容（金币、道具），具体怎么画由界面决定
+ *   例：[{ t:'coin', size:13 }, { t:'text', s:'120' }, { t:'emoji', s:'🚀' }, { t:'text', s:'×1' }]
  * @param {{coins?:number, items?:object}} r 奖励
+ * @param {object} o { size 字号, color 金币数字的颜色, gap 两项之间的间隔 }
  */
-export function rewardHTML(r) {
+export function rewardParts(r, o = {}) {
+  const size = o.size || 13;
+  const color = o.color || '#1b4a80';
   const parts = [];
-  if (r.coins) parts.push(`<span class="rw"><i class="coin-ico"></i>${r.coins}</span>`);
-  for (const [k, n] of Object.entries(r.items || {})) parts.push(`<span class="rw">${ITEMS[k].icon}×${n}</span>`);
-  return parts.join('');
+  if (r.coins) parts.push({ t: 'coin', size }, { t: 'text', s: String(r.coins), size, color });
+  for (const [k, n] of Object.entries(r.items || {})) {
+    parts.push({ t: 'gap', size: o.gap ?? 6 }, { t: 'emoji', s: ITEMS[k].icon, size: size + 1 }, { t: 'text', s: `×${n}`, size, color });
+  }
+  return parts;
 }

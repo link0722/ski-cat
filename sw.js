@@ -2,7 +2,7 @@
 // sw.js —— 离线缓存（Service Worker）
 // 每次发布新版本时，把 VERSION 加 1，手机上就会自动更新到新版本。
 // =============================================================
-const VERSION = 'skicat-v5';
+const VERSION = 'skicat-v6';
 
 /** 需要预先缓存的全部文件（游戏完全离线可玩） */
 const FILES = [
@@ -12,6 +12,7 @@ const FILES = [
   './css/style.css',
   './vendor/three.module.min.js',
   './js/main.js',
+  './js/app.js',
   './js/audio.js',
   './js/platform/index.js',
   './js/platform/web.js',
@@ -24,12 +25,14 @@ const FILES = [
   './js/render/models.js',
   './js/render/track.js',
   './js/render/effects.js',
+  './js/render/overlay.js',
   './js/game/game.js',
+  './js/ui/kit.js',
+  './js/ui/draw.js',
+  './js/ui/icons.js',
   './js/ui/hud.js',
+  './js/ui/panels.js',
   './js/ui/ui.js',
-  './icons/icon-180.png',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
 ];
 
 /** 安装：把所有文件放进缓存 */
