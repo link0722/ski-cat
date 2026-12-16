@@ -121,7 +121,8 @@ export class UI {
       onPause: () => { sfx.click(); this.pause(); },
       onRestart: () => { sfx.click(); game.restart(); },
       onItem: (k) => game.useItem(k),
-      onJump: () => game.triggerJump(),
+      onJumpDown: () => game.setJumpHold(true),
+      onJumpUp: () => game.setJumpHold(false),
     });
     // 切到后台时自动暂停
     platform.onHide(() => { if (game.mode === 'slide') this.pause(); });

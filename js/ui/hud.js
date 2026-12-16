@@ -30,9 +30,10 @@ export class Hud {
   /** @param {import('./kit.js').Root} ui 界面根 */
   constructor(ui) {
     this.ui = ui;
-    this.h = { onPause() {}, onRestart() {}, onItem() {}, onJump() {} };
+    this.h = { onPause() {}, onRestart() {}, onItem() {}, onJumpDown() {}, onJumpUp() {} };
     this.shown = false;
     this.phase = 'aim';
+    this.jumpPressed = false;
     this.power = 0;
     this.prog = 0;
     this.pct = -1;
@@ -163,15 +164,23 @@ export class Hud {
       paint: () => this.paintItems(),
     });
 
-    // —— 可选独立跳跃/炫技键（方案 A：默认隐藏，可在设置开启）——
+    // —— 独立跳跃/空翻键（默认开启且位于左侧，可在设置切换开启与左/右位置；短按起跳、长按空中空翻）——
     L.jumpBtn = ui.layer('hud.jumpBtn', {
       z: 30,
-      fit: (s) => [s.W - s.R - 86, s.H - s.B - 174, 72, 72],
+      fit: (s) =>
+        save.jumpSide === 'right'
+          ? [s.W - s.R - 94, s.H - s.B - 178, 78, 78]
+          : [s.L + 16, s.H - s.B - 224, 78, 78],
       paint: () => {
         const c = L.jumpBtn.ctx;
-        circle(c, 36, 36, 33, 'rgba(30, 136, 229, .55)', { border: 3, borderColor: 'rgba(255, 255, 255, .85)' });
-        text(c, '跳/炫', 36, 37, { size: 16, outline: false });
-        L.jumpBtn.hot(0, 0, 72, 72, () => this.h.onJump(), { fire: 'down' });
+        const on = this.jumpPressed;
+        circle(c, 39, 39, 35, on ? 'rgba(255, 193, 7, .78)' : 'rgba(30, 136, 229, .62)', {
+          border: 3,
+          borderColor: on ? '#fff59d' : 'rgba(255, 255, 255, .9)',
+        });
+        text(c, '跳', 39, 31, { size: 22, outline: false });
+        text(c, '长按空翻', 39, 53, { size: 10, outline: false, weight: 800, color: on ? '#fffde7' : '#e1f5fe' });
+        L.jumpBtn.hot(0, 0, 78, 78, () => this.h.onJumpDown(), { fire: 'down', up: () => this.h.onJumpUp() });
       },
     });
 
@@ -416,9 +425,12 @@ export class Hud {
       this.comboSig = '';
     }
     if (phase === 'aim') this.hint('按住向下拉进金色完美区，松手发射！', 'pull');
-    else if (phase === 'slide') this.hint('左右转向 · 上推俯冲 · 下拉急刹 · 另指点屏起跳', 'swipe');
+    else if (phase === 'slide') this.hint('左右转向 · 上推俯冲 · 下拉急刹 · 跳跃键短按跳/长按空翻', 'swipe');
     else this.hint(null);
-    if (phase !== 'slide') this.joy(false);
+    if (phase !== 'slide') {
+      this.joy(false);
+      this.setJumpPressed(false);
+    }
     if (phase !== 'aim') this.setPower(0);
     this.refitHint();
     this.refresh();
@@ -520,6 +532,20 @@ export class Hud {
       this.L.joyKnob.y = cy + ky - 30;
     }
     if (changed) this.refresh();
+  }
+
+  /** 跳跃键按下/松开高亮反馈 */
+  setJumpPressed(on) {
+    const next = !!on;
+    if (this.jumpPressed === next) return;
+    this.jumpPressed = next;
+    this.L.jumpBtn.invalidate();
+  }
+
+  /** 切换跳跃键左右位置后重新排版 */
+  relayoutJump() {
+    this.L.jumpBtn.layout(this.ui.size);
+    this.refresh();
   }
 
   toast(msg, cls = '') {

@@ -26,7 +26,8 @@ function defaultSave() {
     current: 1, // 当前选中的关卡
     sound: true, // 音效开关
     bgm: true, // 背景音乐开关
-    jumpBtn: false, // 移动端是否显示右下角独立跳跃键（默认副手轻点任意空白处即可起跳）
+    jumpBtn: true, // 独立跳跃键（默认开启，短按起跳 / 长按空中空翻）
+    jumpSide: 'left', // 独立跳跃键位置：'left'（默认左侧）| 'right'（右侧）
     infinite: false, // 是否已用口令开启“无限金币”
     infiniteDiamonds: false, // 是否已开启“无限钻石”
     infiniteItems: false, // 是否已开启“无限道具”
@@ -69,6 +70,12 @@ function migrate(raw) {
   s.coins = Math.max(0, Math.floor(s.coins) || 0);
   s.diamonds = Math.max(0, Math.floor(s.diamonds ?? STARTER.diamonds) || 0);
   if (typeof s.bgm !== 'boolean') s.bgm = true;
+  if (raw.jumpSide !== 'left' && raw.jumpSide !== 'right') {
+    s.jumpSide = 'left';
+    // 从旧版（尚无 jumpSide 字段）升级时启用新版默认左侧跳跃键；用户之后手动关闭会保留
+    if (raw.jumpSide === undefined) s.jumpBtn = true;
+  }
+  s.jumpBtn = !!s.jumpBtn;
   s.infiniteDiamonds = !!s.infiniteDiamonds;
   s.infiniteItems = !!s.infiniteItems;
   return s;

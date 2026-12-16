@@ -156,7 +156,7 @@ export function paintSettings(ui, c, cw, L, repaint) {
       repaint();
     });
   });
-  // 独立跳跃键开关（方案 A：默认副手轻点任意空白处起跳，也可开启右下角独立按钮）
+  // 独立跳跃键开关（默认开启，短按起跳 / 长按空中空翻）
   row_('独立跳跃键', 40, (t) => {
     const sx = cw - 12 - 64;
     box(c, sx, t + 6, 64, 28, 14, save.jumpBtn ? '#00c853' : '#78909c');
@@ -168,12 +168,25 @@ export function paintSettings(ui, c, cw, L, repaint) {
       repaint();
     });
   });
+  // 跳跃键位置：左 / 右（默认左侧，左右手分工更均衡）
+  row_('跳跃键位置', 40, (t) => {
+    const sx = cw - 12 - 74;
+    const isLeft = save.jumpSide !== 'right';
+    box(c, sx, t + 6, 74, 28, 14, isLeft ? '#1e88e5' : '#00897b');
+    text(c, isLeft ? '左侧' : '右侧', sx + 37, t + 21, { size: 14, outline: false });
+    hot(L, sx, t + 6, 74, 28, () => {
+      save.jumpSide = isLeft ? 'right' : 'left';
+      persist();
+      ui.hud.relayoutJump();
+      repaint();
+    });
+  });
   // 操作说明
   row_('操作说明', 78, (t) => {
     [
       '起点：下拉至金色完美区松手触发完美弹射',
       '滑行：左右转向 · 上推俯冲加速 · 下拉急刹',
-      '跳跃：另指点屏/空格起跳，空中长按360°炫技',
+      '跳跃：跳跃键/空格短按起跳，长按触发空中空翻',
     ].forEach((ln, i) =>
       text(c, ln, cw - 12, t + 20 + i * 19, { size: 11, outline: false, weight: 700, color: 'rgba(255, 255, 255, .92)', align: 'right' }));
   });

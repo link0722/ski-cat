@@ -42,8 +42,9 @@ export function createRun(track, level, stats, gear = {}) {
     airTime: 0,
     coyoteT: 0, // 离地宽容起跳时间
     jumpBufT: 0, // 落地前起跳输入缓冲
-    trickSpin: 0, // 空中特技累计旋转弧度
-    airTricks: 0, // 本次腾空完成的完整特技次数
+    trickSpin: 0, // 空中特技累计横向旋转弧度
+    flipSpin: 0, // 空中空翻累计俯仰旋转弧度（长按跳跃键触发）
+    airTricks: 0, // 本次腾空完成的完整特技/空翻次数
     trickCount: 0, // 本局累计空中特技次数
     gateCount: 0, // 本局累计穿过旗门次数
     perfectCount: 0, // 完美落地次数
@@ -175,6 +176,7 @@ function takeOff(run, slope, events, impulse = 0, kind = '') {
   run.airborne = true;
   run.coyoteT = 0;
   run.trickSpin = 0;
+  run.flipSpin = 0;
   run.airTricks = 0;
   events.push({ type: kind || (impulse ? 'jump' : 'hop') });
 }
@@ -186,7 +188,10 @@ function land(run, contact, events) {
   const impact = Math.abs(run.vy + slope * run.v) / normal;
   const sideways = Math.abs(run.a - run.m) > 0.38;
   const spinErr = Math.abs(Math.sin(run.trickSpin * 0.5));
-  const badTrick = Math.abs(run.trickSpin) > 0.85 && spinErr > 0.45;
+  const flipErr = Math.abs(Math.sin(run.flipSpin * 0.5));
+  const badSpin = Math.abs(run.trickSpin) > 0.85 && spinErr > 0.45;
+  const badFlip = Math.abs(run.flipSpin) > 0.85 && flipErr > 0.48;
+  const badTrick = badSpin || badFlip;
   const trickOk = run.airTricks > 0 && !badTrick;
   const perfect = !sideways && !badTrick && impact < 7.8 && run.airTime > 0.32 && !run.finished;
   if (perfect) {
@@ -209,9 +214,11 @@ function land(run, contact, events) {
   run.vy = 0;
   run.coyoteT = PHYS.coyoteTime;
   const tricks = trickOk ? run.airTricks : 0;
+  const hadFlip = run.flipSpin > 0.85;
   run.trickSpin = 0;
+  run.flipSpin = 0;
   run.airTricks = 0;
-  events.push({ type: 'land', v: impact, perfect, tricks, badTrick });
+  events.push({ type: 'land', v: impact, perfect, tricks, badTrick, flipped: trickOk && hadFlip });
 }
 
 /** 雪屋侧墙和引坡不能从侧面穿入；桥下净空足够则不拦截。 */
@@ -384,10 +391,26 @@ export function stepRun(run, input, dt, ev) {
   if (run.finished) steer = -run.d * 0.15; // 过终点后自动回正
   if (run.stumble > 0) steer *= 0.2; // 踉跄时几乎不能控制
 
-  // 空中特技：离地有一定高度时，显式特技键或大幅推杆触发 360° 旋体
+  // 空中特技：长按跳跃触发后空翻（flip），或大幅推杆触发 360° 旋体（trick）
   if (run.airborne && !run.finished && run.stumble <= 0) {
+    if (input.flip) {
+      const prevFlips = Math.floor(run.flipSpin / 5.75);
+      run.flipSpin += PHYS.flipSpinRate * dt;
+      const nextFlips = Math.floor(run.flipSpin / 5.75);
+      if (nextFlips > prevFlips) {
+        run.airTricks++;
+        run.trickCount++;
+        addCombo(run, 1, ev);
+        ev.push({ type: 'flip', count: nextFlips });
+      }
+    } else if (Math.abs(run.flipSpin) > 0.01) {
+      // 松手时平滑对齐最近的整圈，落地顺手不卡顿
+      const targetFlip = Math.round(run.flipSpin / (Math.PI * 2)) * Math.PI * 2;
+      run.flipSpin += (targetFlip - run.flipSpin) * Math.min(1, dt * 11);
+    }
+
     const explicitTrick = input.trick || 0;
-    const autoTrick = run.h > 1.3 && run.airTime > 0.1 && Math.abs(steer) > 0.55 ? Math.sign(steer) : 0;
+    const autoTrick = !input.flip && run.h > 1.3 && run.airTime > 0.1 && Math.abs(steer) > 0.55 ? Math.sign(steer) : 0;
     const spinInput = explicitTrick || autoTrick;
     if (spinInput) {
       const prevTurns = Math.floor(Math.abs(run.trickSpin) / 5.75);
