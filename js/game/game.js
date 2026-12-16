@@ -8,25 +8,29 @@
 // 这个类不直接画界面：局内界面（hud）由外部传进来，这里只负责告诉它发生了什么。
 // =============================================================
 import * as THREE from '../../vendor/three.module.min.js';
-import { SLING, runReward, CAT_SKINS, SKI_SKINS, JOY, getStats, deg, slingTier } from '../core/config.js';
+import { SLING, PHYS, runReward, CAT_SKINS, SKI_SKINS, JOY, getStats, deg, slingTier } from '../core/config.js';
 import { getLevel, LEVEL_COUNT } from '../core/levels.js';
 import { buildTrackData } from '../core/trackdata.js';
 import { createRun, launch, stepRun, useRocket, useMagnet } from '../core/physics.js';
-import { save, persist, addCoins } from '../core/storage.js';
+import { save, persist, addCoins, hasItem, consumeItem } from '../core/storage.js';
 import { track } from '../core/daily.js';
 import { World } from '../render/track.js';
+import { SkyBackdrop } from '../render/sky.js';
 import { SLED, createCat, createRope, placeBetween, softDotTexture } from '../render/models.js';
 import { Particles, Snowfall, SkiTrail } from '../render/effects.js';
-import { sfx, updateSlide } from '../audio.js';
+import { sfx, updateSlide, setBgmMood, setBgmPaused } from '../audio.js';
 import { platform } from '../platform/index.js';
 
 /** 物理固定步长（120Hz，保证不同帧率下手感一致） */
 const FIXED_DT = 1 / 120;
-/** 摆提绳时用的临时向量 */
+/** 摆提绳和弹弓绳时复用的临时向量（零每帧分配） */
 const _ropeA = new THREE.Vector3();
 const _ropeB = new THREE.Vector3();
 const _ropeP = new THREE.Vector3();
 const _ropeQ = new THREE.Vector3();
+const _slingA = new THREE.Vector3();
+const _slingB = new THREE.Vector3();
+const _slingPouch = new THREE.Vector3();
 
 export class Game {
   /**
@@ -45,6 +49,11 @@ export class Game {
     this.camPosTarget = new THREE.Vector3();
     this.camLookTarget = new THREE.Vector3();
     this.shake = 0; // 镜头震动强度
+
+    // —— 天空穹顶与远景奇观 ——
+    this.sky = new SkyBackdrop();
+    this.scene.add(this.sky.root);
+    this.scene.fog = new THREE.Fog(0xd6eefa, 60, 300);
 
     // —— 灯光 ——
     this.hemi = new THREE.HemisphereLight(0xffffff, 0x8fa6bf, 1.3);
@@ -81,14 +90,21 @@ export class Game {
     this.paused = false;
     this.time = 0;
     this.acc = 0; // 物理步长累积
-    this.input = { steer: 0 };
-    this.keys = { left: false, right: false };
+    this.input = { steer: 0, tuck: 0, brake: 0, jump: false, trick: 0 };
+    this.keys = { left: false, right: false, up: false, down: false, space: false };
     this.pull = { active: false, x0: 0, y0: 0, power: 0, aimX: 0, lastBeep: 0 };
-    // 滑行摇杆：cx/cy = 圆环中心（屏幕像素），手指拖出圆环时圆环跟着手指走
+    // 滑行摇杆：cx/cy = 圆环中心（屏幕像素），支持左右转向 + 上推俯冲 + 下拉刹车；副手轻点触发起跳
     this.steerTouch = { id: null, cx: 0, cy: 0 };
+    this.trickTouchId = null;
+    this.camRoll = 0;
+    this.landSquash = 0;
+    this.jumpStretch = 0;
+    this.mapId = save.equipped.map || 'snow';
     this.previewSpin = false; // 商店预览：猫原地转圈
     this.tmp = new THREE.Vector3();
     this.tmp2 = new THREE.Vector3();
+    this._ev = [];
+    this._contact = { id: null, h: 0 };
     this.onEnd = null; // 结算回调（ui.js 设置）
 
     this.bindInput();
@@ -100,13 +116,15 @@ export class Game {
   // -----------------------------------------------------------
 
   /**
-   * 加载关卡：重建场景
+   * 加载关卡：重建场景（所有 1~1000 关统一适配玩家在商城装备的地图皮肤）
    * @param {number} id 关卡号
+   * @param {string} mapId 地图皮肤 ID（默认使用已装备的地图）
    */
-  loadLevel(id) {
+  loadLevel(id, mapId = save.equipped.map || 'snow') {
     if (this.world) this.world.dispose();
     this.levelId = id;
-    this.level = getLevel(id);
+    this.mapId = mapId;
+    this.level = getLevel(id, mapId);
     this.track = buildTrackData(this.level);
     this.world = new World(this.scene, this.level, this.track);
     this.applyTheme(this.level.chapter);
@@ -114,21 +132,33 @@ export class Game {
     this.resetRun();
   }
 
+  /** 商城预览或装备新地图时实时切换当前关卡场景外观 */
+  applyMap(mapId) {
+    if (this.mapId === mapId && this.world) return;
+    this.loadLevel(this.levelId || save.current, mapId);
+  }
+
   /**
    * 根据地图主题设置天空、雾、灯光、飘雪
    * @param {object} ch 地图配置
    */
   applyTheme(ch) {
-    this.scene.background = new THREE.Color(ch.sky);
-    this.scene.fog = new THREE.Fog(ch.fog, ch.night ? 30 : 60, ch.night ? 170 : 300);
+    if (!this.scene.background) this.scene.background = new THREE.Color(ch.sky);
+    else this.scene.background.setHex(ch.sky);
+    this.scene.fog.color.setHex(ch.fog);
+    this.scene.fog.near = ch.night ? 32 : 64;
+    this.scene.fog.far = ch.night ? 185 : 330;
+    this.sky.applyTheme(ch);
+    this.snow.setTheme(ch);
+    setBgmMood(ch.bgmMood || 'bright');
     // 弹弓外观随升级等级变化
     this.refreshSling();
     if (ch.night) {
       this.hemi.color.set(0x8fa3d9);
       this.hemi.groundColor.set(0x1c2640);
-      this.hemi.intensity = 1.1;
+      this.hemi.intensity = 1.15;
       this.sun.color.set(0xb0c0ff);
-      this.sun.intensity = 0.7;
+      this.sun.intensity = 0.75;
       this.catLight.intensity = 30;
       this.snow.active = ch.flakes ?? 1;
     } else {
@@ -138,7 +168,7 @@ export class Game {
       this.sun.color.set(ch.sun ?? 0xffffff);
       this.sun.intensity = 2.0;
       this.catLight.intensity = 0;
-      this.snow.active = ch.flakes ?? 0.2;
+      this.snow.active = ch.flakes ?? 0.25;
     }
   }
 
@@ -159,7 +189,22 @@ export class Game {
   rebuildCat(catId = save.equipped.cat, skiId = save.equipped.ski) {
     if (this.cat) {
       this.scene.remove(this.cat.root);
-      this.cat.root.traverse((o) => o.geometry && o.geometry.dispose());
+      const disposedGeo = new Set();
+      const disposedMat = new Set();
+      this.cat.root.traverse((o) => {
+        if (o.geometry && !disposedGeo.has(o.geometry)) {
+          disposedGeo.add(o.geometry);
+          o.geometry.dispose();
+        }
+        // 只销毁非 flatMat 缓存的独立材质（雪板、发光滑刀、火焰、护盾、磁铁环），保留缓存贴图
+        if (o.material && !disposedMat.has(o.material)) {
+          const m = o.material;
+          if (!m.isMeshLambertMaterial || m.map || m.emissiveIntensity > 0) {
+            disposedMat.add(m);
+            m.dispose();
+          }
+        }
+      });
     }
     const cs = CAT_SKINS.find((s) => s.id === catId) || CAT_SKINS[0];
     const ks = SKI_SKINS.find((s) => s.id === skiId) || SKI_SKINS[0];
@@ -234,9 +279,9 @@ export class Game {
     return canvas;
   }
 
-  /** 重置一局：猫回到弹弓处 */
+  /** 重置一局：猫回到弹弓处（并套用当前装备角色与雪橇的被动技能） */
   resetRun() {
-    this.stats = getStats(save.upgrades);
+    this.stats = getStats(save.upgrades, save.equipped.cat, save.equipped.ski);
     this.run = createRun(this.track, this.level, this.stats, { shield: false });
     this.run.s = SLING.startS;
     this.run.d = 0;
@@ -250,11 +295,20 @@ export class Game {
     this.pull.power = 0;
     this.pull.aimX = 0;
     this.input.steer = 0;
+    this.input.tuck = 0;
+    this.input.brake = 0;
+    this.input.jump = false;
+    this.input.trick = 0;
+    this.trickTouchId = null;
+    this.camRoll = 0;
+    this.landSquash = 0;
+    this.jumpStretch = 0;
     this.endTimer = 0;
     this.endResult = null;
     this.trail.reset();
+    this.trail.setFever(false);
     this.particles.clear();
-    this.world.knockAnim.clear();
+    if (this.world) this.world.resetVisuals();
     this.hud.setPower(0);
   }
 
@@ -274,6 +328,8 @@ export class Game {
 
   /** 从主页进入拉弓阶段 */
   startAim() {
+    this.stats = getStats(save.upgrades, save.equipped.cat, save.equipped.ski);
+    this.run.stats = this.stats;
     this.mode = 'aim';
     this.paused = false;
     this.previewSpin = false;
@@ -292,6 +348,7 @@ export class Game {
   /** 暂停/继续 */
   setPaused(p) {
     this.paused = p;
+    setBgmPaused(p);
     if (p) updateSlide(0);
   }
 
@@ -311,17 +368,40 @@ export class Game {
     else this.onUp(p); // up / cancel
   }
 
-  /** 绑定键盘输入（电脑上调试用：←/→ 转向，空格发射）。只有网页平台有 onKey */
+  /** 绑定键盘输入（电脑端：←/→ 转向，↑/W 抱团俯冲，↓/S 急刹刻雪，空格发射/起跳/空中特技） */
   bindInput() {
     if (!platform.onKey) return;
     platform.onKey((key, down) => {
-      if (key === 'ArrowLeft' || key === 'a') this.keys.left = down;
-      if (key === 'ArrowRight' || key === 'd') this.keys.right = down;
-      if (down && key === ' ' && this.mode === 'aim' && !this.paused) {
-        this.pull.power = 1;
-        this.doLaunch();
+      if (key === 'ArrowLeft' || key === 'a' || key === 'A') this.keys.left = down;
+      if (key === 'ArrowRight' || key === 'd' || key === 'D') this.keys.right = down;
+      if (key === 'ArrowUp' || key === 'w' || key === 'W') this.keys.up = down;
+      if (key === 'ArrowDown' || key === 's' || key === 'S') this.keys.down = down;
+      if (key === ' ') {
+        const wasDown = this.keys.space;
+        this.keys.space = down;
+        if (down && !wasDown && !this.paused) {
+          if (this.mode === 'aim') {
+            this.pull.power = 0.92; // 电脑空格默认落在甜点区，体验爽快弹射
+            this.doLaunch();
+          } else if (this.mode === 'slide') {
+            this.triggerJump();
+          }
+        }
       }
     });
+  }
+
+  /** 触发主动起跳（地面 Ollie）或空中特技冲量 */
+  triggerJump() {
+    if (this.mode !== 'slide' || this.paused || this.run.ended) return;
+    this.input.jump = true;
+    if (this.run.airborne) this.input.trick = this.input.steer < -0.1 ? -1 : 1;
+  }
+
+  /** 持续按住特技键（供独立跳跃/特技按键调用） */
+  setTrickHold(on) {
+    if (on) this.triggerJump();
+    else this.input.trick = 0;
   }
 
   /**
@@ -345,13 +425,21 @@ export class Game {
       this.pull.y0 = p.y;
       this.hud.hint(null);
     } else if (this.mode === 'slide') {
-      // 手指按下的位置就是摇杆圆环的中心
-      this.steerTouch.id = p.id;
-      this.steerTouch.cx = p.x;
-      this.steerTouch.cy = p.y;
-      this.input.steer = 0;
-      this.hud.joy(true, p.x, p.y, 0, 0);
-      this.hud.hint(null);
+      if (this.steerTouch.id === null) {
+        // 第一根手指：按下的位置作为 2D 摇杆中心（左右转向 + 上推俯冲 + 下拉急刹）
+        this.steerTouch.id = p.id;
+        this.steerTouch.cx = p.x;
+        this.steerTouch.cy = p.y;
+        this.input.steer = 0;
+        this.input.tuck = 0;
+        this.input.brake = 0;
+        this.hud.joy(true, p.x, p.y, 0, 0);
+        this.hud.hint(null);
+      } else if (this.trickTouchId === null) {
+        // 方案 A：副手轻点屏幕任意空白处即主动起跳（空中按住触发 360° 特技）
+        this.trickTouchId = p.id;
+        this.triggerJump();
+      }
     }
   }
 
@@ -390,15 +478,21 @@ export class Game {
     if (this.steerTouch.id === p.id) {
       this.steerTouch.id = null;
       this.input.steer = 0;
+      this.input.tuck = 0;
+      this.input.brake = 0;
       this.hud.joy(false);
+    }
+    if (this.trickTouchId === p.id) {
+      this.trickTouchId = null;
+      this.input.trick = 0;
     }
   }
 
   /**
-   * 圆形摇杆：手指相对圆环中心的横向偏移直接决定转向量（-1~1），做到“跟手”
-   *   - 圆点跟着手指走，超出圆环就贴在圆环边上
-   *   - 手指拖得比圆环还远时，圆环整体跟过去，这样往反方向一拨就能立刻转向
-   * @param {number} x 手指屏幕坐标 x @param {number} y 手指屏幕坐标 y
+   * 2D 圆形摇杆：
+   *   - 横向 dx 控制转向（-1~1）
+   *   - 向上推（dy < -0.32R）进入抱团俯冲加速（tuck）
+   *   - 向下拉（dy > 0.35R）进入急刹刻雪控速（brake）
    */
   moveJoy(x, y) {
     const st = this.steerTouch;
@@ -406,41 +500,52 @@ export class Game {
     let dx = x - st.cx, dy = y - st.cy;
     const dist = Math.hypot(dx, dy);
     if (dist > R) {
-      // 圆环中心沿着手指方向拖过去，让手指正好停在圆环边上
       const k = (dist - R) / dist;
       st.cx += dx * k;
       st.cy += dy * k;
       dx = x - st.cx;
       dy = y - st.cy;
     }
-    // 死区之外线性映射：推多少转多少
-    const raw = dx / R;
-    const mag = Math.max(0, Math.abs(raw) - JOY.dead) / (1 - JOY.dead);
-    this.input.steer = Math.sign(raw) * Math.min(1, mag);
+    const rawX = dx / R;
+    const magX = Math.max(0, Math.abs(rawX) - JOY.dead) / (1 - JOY.dead);
+    this.input.steer = Math.sign(rawX) * Math.min(1, magX);
+
+    const rawY = dy / R;
+    this.input.tuck = rawY < -0.32 ? Math.min(1, (-rawY - 0.32) / 0.62) : 0;
+    this.input.brake = rawY > 0.35 ? Math.min(1, (rawY - 0.35) / 0.6) : 0;
     this.hud.joy(true, st.cx, st.cy, dx, dy);
   }
 
   /** 松手发射 */
   doLaunch() {
     const { s, d } = this.slingCatPos();
-    // 护盾：开局携带且有库存则消耗一个
-    if (save.carry.shield && save.items.shield > 0) {
-      save.items.shield--;
+    // 护盾：若角色自带开局护盾则免费生效；否则按携带道具消耗库存
+    if (this.stats.startShield) {
+      this.run.shield = true;
+    } else if (save.carry.shield && consumeItem('shield')) {
       this.run.shield = true;
       persist();
     }
     launch(this.run, this.pull.power, -this.pull.aimX * SLING.maxAim, s, d);
-    this.task('play', 1); // 每日任务：出发滑雪次数
+    this.task('play', 1);
     this.mode = 'slide';
     this.pull.power = 0;
     this.hud.setPower(0);
     this.hud.setPhase('slide');
+    if (this.run.perfectLaunch) {
+      this.hud.toast('完美弹射！+12% 初速', 'gold');
+      this.shake = 0.25;
+    }
     if (this.level.avalanche) this.hud.toast('雪崩来了，保持速度！', 'bad');
     this.refreshItems();
-    sfx.launch();
+    sfx.launch(this.run.perfectLaunch);
     // 发射时扬起一阵雪
     this.track.toWorld(s, d, 0.2, this.tmp);
-    this.particles.emit(this.tmp, { n: 30, speed: 5, up: 3, size: 0.35, life: 0.9 });
+    this.particles.emit(this.tmp, {
+      n: this.run.perfectLaunch ? 42 : 30,
+      color: this.run.perfectLaunch ? 0xffe082 : 0xffffff,
+      speed: 5.5, up: 3.2, size: 0.35, life: 0.9,
+    });
     // 3 秒后自动收起操作提示
     clearTimeout(this.hintTimer);
     this.hintTimer = setTimeout(() => this.mode === 'slide' && this.hud.hint(null), 3000);
@@ -456,30 +561,32 @@ export class Game {
   // 道具
   // -----------------------------------------------------------
 
-  /** 刷新道具按钮状态 */
+  /** 刷新道具按钮状态（支持无限道具模式） */
   refreshItems() {
     const st = this.itemState;
     for (const k of ['rocket', 'magnet']) {
-      st[k].count = save.items[k];
-      st[k].show = this.mode === 'slide' && save.carry[k] && (save.items[k] > 0 || st[k].used);
+      st[k].count = save.infiniteItems ? -1 : save.items[k];
+      st[k].show = this.mode === 'slide' && save.carry[k] && (hasItem(k) || st[k].used);
       st[k].active = k === 'rocket' ? this.run.rocketT : this.run.magnetT;
     }
     this.hud.setItems(st);
   }
 
   /**
-   * 使用道具（HUD 按钮回调）
+   * 使用道具（HUD 按钮回调，无限道具时不扣库存且冷却结束后可复用）
    * @param {'rocket'|'magnet'} key 道具
    */
   useItem(key) {
     const st = this.itemState[key];
-    if (this.mode !== 'slide' || this.paused || st.used || save.items[key] <= 0 || this.run.ended) return;
-    save.items[key]--;
+    if (this.mode !== 'slide' || this.paused || this.run.ended) return;
+    if (!save.infiniteItems && st.used) return;
+    if (save.infiniteItems && st.active > 0) return;
+    if (!consumeItem(key)) return;
     persist();
-    st.used = true;
+    if (!save.infiniteItems) st.used = true;
     if (key === 'rocket') {
       useRocket(this.run);
-      this.task('rocket', 1); // 每日任务：使用火箭
+      this.task('rocket', 1);
       sfx.rocket();
       this.hud.toast('火箭助推！', 'gold');
     } else {
@@ -509,6 +616,7 @@ export class Game {
     this.updateRope();
     this.updateSling();
     this.updateCamera(dt);
+    this.sky.update(this.camera, this.time, this.paused ? 0 : dt);
     this.world.sync(this.run, this.time, this.paused ? 0 : dt);
     this.snow.wind = this.run.wind * 0.8;
     this.snow.update(this.camera, this.paused ? 0 : dt);
@@ -520,22 +628,35 @@ export class Game {
    * @param {number} dt 帧间隔
    */
   stepPhysics(dt) {
-    // 键盘转向（电脑调试）
+    // 键盘输入合并
     if (this.keys.left || this.keys.right) this.input.steer = (this.keys.right ? 1 : 0) - (this.keys.left ? 1 : 0);
     else if (this.steerTouch.id === null) this.input.steer = 0;
-    const ev = [];
+    if (this.steerTouch.id === null) {
+      this.input.tuck = this.keys.up ? 1 : 0;
+      this.input.brake = this.keys.down ? 1 : 0;
+    }
+    if (this.keys.space && this.run.airborne) {
+      this.input.trick = this.input.steer < -0.1 ? -1 : 1;
+    } else if (this.trickTouchId === null && !this.keys.space) {
+      this.input.trick = 0;
+    }
+
+    const ev = this._ev;
+    ev.length = 0;
     this.acc += dt;
     while (this.acc >= FIXED_DT) {
       stepRun(this.run, this.input, FIXED_DT, ev);
+      this.input.jump = false; // 起跳脉冲只消费一次（内部有 jumpBuffer 缓冲）
       this.acc -= FIXED_DT;
     }
-    ev.forEach((e) => this.handleEvent(e));
+    for (let i = 0; i < ev.length; i++) this.handleEvent(ev[i]);
     const r = this.run;
     if (this.mode === 'slide') {
       this.hud.update(r, SLING.startS);
       this.showRouteSign();
       this.refreshItems();
-      updateSlide(r.airborne || r.ended ? 0 : r.v, r.surface);
+      this.trail.setFever(r.feverT > 0);
+      updateSlide(r.ended ? 0 : r.v, r.surface, r.slip + r.brake * 0.75, r.airborne, r.tuck);
     }
     // 结束后稍等片刻再弹出结算，让玩家看清结果
     if (this.mode === 'over') {
@@ -584,6 +705,39 @@ export class Game {
         this.particles.emit(catPos, { n: 28, speed: 5, up: 4, size: 0.4, life: 0.9 });
         platform.vibrate(60);
         break;
+      case 'glance':
+        sfx.glance();
+        this.shake = Math.max(this.shake, 0.22);
+        this.hud.toast('擦边蹭雪！', 'good');
+        this.particles.emit(catPos, { n: 14, speed: 4, up: 3, size: 0.3, life: 0.55 });
+        break;
+      case 'nearmiss':
+        sfx.nearmiss();
+        this.hud.toast(`极限擦身！连击 ×${r.combo}`, 'gold');
+        this.particles.emit(catPos, { n: 10, color: 0xffe082, speed: 3.5, up: 2, size: 0.24, life: 0.45, grav: 0.2 });
+        break;
+      case 'gate':
+        sfx.gate(r.combo);
+        this.hud.toast(`旗门连穿 ×${r.combo}！`, 'good');
+        this.particles.emit(catPos, { n: 16, color: e.gate?.color || 0x4fc3f7, speed: 5, up: 4, size: 0.28, life: 0.6, grav: 0.35 });
+        break;
+      case 'ollie':
+        sfx.ollie();
+        this.jumpStretch = 0.22;
+        this.task('air', 1);
+        this.particles.emit(this.track.toWorld(r.s, r.d, r.h + 0.1, this.tmp2), { n: 12, speed: 3.4, up: 2.2, size: 0.28, life: 0.45 });
+        break;
+      case 'trick':
+        sfx.trick(e.count);
+        this.hud.toast(`${e.count * 360}° 空中炫技！`, 'gold');
+        this.particles.emit(catPos, { n: 18, color: 0xffd740, speed: 4.5, up: 3, size: 0.28, life: 0.65, grav: 0.2 });
+        break;
+      case 'fever':
+        sfx.fever();
+        this.shake = 0.28;
+        this.hud.toast('🔥 心流极速！金币 ×2', 'gold');
+        this.particles.emit(catPos, { n: 32, color: 0xffca28, speed: 7, up: 5, size: 0.34, life: 0.85, grav: 0.25 });
+        break;
       case 'shield':
         sfx.shield();
         this.hud.toast('护盾抵挡！', 'good');
@@ -595,21 +749,30 @@ export class Game {
         break;
       case 'jump':
         sfx.jump();
-        this.task('air', 1); // 每日任务：腾空次数
+        this.jumpStretch = 0.26;
+        this.task('air', 1);
+        this.particles.emit(this.track.toWorld(r.s, r.d, r.h + 0.15, this.tmp2), { n: 18, speed: 4.5, up: 3.2, size: 0.32, life: 0.55 });
         break;
       case 'hop':
-        // 冲过坡顶腾空：小跳，不播放大跳台音效
         sfx.jump(0.5);
+        this.jumpStretch = 0.14;
         this.task('air', 1);
         break;
       case 'land': {
-        // 冲击越大，震屏和扬雪越明显；轻轻落地几乎没有震动
         this.trail.reset();
         const k = Math.min(1, (e.v || 0) / 8);
-        if (k > 0.15) sfx.land();
+        this.landSquash = Math.min(0.32, 0.12 + k * 0.2);
+        if (k > 0.12 || e.perfect || e.tricks > 0) sfx.land(e.v || 4, e.perfect || e.tricks > 0);
         this.shake = Math.max(this.shake, 0.3 * k);
-        if (e.perfect) this.hud.toast('完美落地！', 'gold');
-        this.particles.emit(this.track.toWorld(r.s, r.d, r.h + 0.1, this.tmp2), { n: Math.round(4 + 16 * k), speed: 4, up: 2, size: 0.35, life: 0.7 });
+        if (e.tricks > 0) this.hud.toast(`特技落地加速！+${e.tricks * 360}°`, 'gold');
+        else if (e.perfect) this.hud.toast('完美落地加速！', 'gold');
+        else if (e.badTrick) this.hud.toast('落地没摆正！', 'bad');
+        const landPos = this.track.toWorld(r.s, r.d, r.h + 0.1, this.tmp2);
+        this.particles.emit(landPos, {
+          n: Math.round(10 + 22 * k),
+          color: e.tricks > 0 || e.perfect ? 0xfff176 : 0xffffff,
+          speed: 5 + 3 * k, up: 2.2 + k, size: 0.34, life: 0.72, spread: 0.9,
+        });
         break;
       }
       case 'avalanche':
@@ -656,9 +819,11 @@ export class Game {
     const stars = finished ? r.fishCount : 0;
     const prev = save.stars[id] || 0;
     const newStars = Math.max(0, stars - prev);
-    // 实际结算与金币平衡模拟共用同一个计价函数。
-    const coins = runReward({ dist, id, finished, newStars, coinCount: r.coinCount, fishCount: r.fishCount,
-      perfectCount: r.perfectCount, coinMul: this.stats.coinMul });
+    const coins = runReward({
+      dist, id, finished, newStars, coinCount: r.coinCount, fishCount: r.fishCount,
+      perfectCount: r.perfectCount, trickCount: r.trickCount, gateCount: r.gateCount,
+      maxCombo: r.maxCombo, coinMul: this.stats.coinMul, skillCoinMul: this.stats.skillCoinMul,
+    });
     addCoins(coins);
     // 每日任务统计
     this.task('coins', r.coinCount);
@@ -680,6 +845,9 @@ export class Game {
       coinCount: r.coinCount,
       fishCount: r.fishCount,
       perfectCount: r.perfectCount,
+      trickCount: r.trickCount,
+      gateCount: r.gateCount,
+      maxCombo: r.maxCombo,
       stars,
       newStars,
       coins,
@@ -711,71 +879,90 @@ export class Game {
     this.track.toWorld(s, d, vis, root.position);
     const heading = this.track.headingAt(s);
     const rel = this.mode === 'slide' || this.mode === 'over' ? r.a : -this.pull.aimX * SLING.maxAim * this.pull.power;
-    const yaw = -(heading + rel);
+    const yaw = -(heading + rel) + (r.airborne ? r.trickSpin : 0);
 
-    // —— 贴合路面的前后倾角：雪橇要顺着坡面，否则在起伏路上板头/板尾会插进雪里 ——
-    //   在猫前后各 0.7 米处取路面高度，算出坡面倾角（正 = 前方高、抬头）
+    // —— 贴合路面的前后倾角 ——
     const ca = Math.cos(rel), sa = Math.sin(rel);
-    // 雪板与影子使用角色真正站立的那一层，不跨屋檐去采样下方的街道。
-    const contact = grounded ? { id: r.surfaceId, h: vis } : this.track.groundAt(s, d, h);
+    const contact = grounded ? (this._contact.id = r.surfaceId, this._contact.h = vis, this._contact) : this.track.groundAt(s, d, h, this._contact);
     const groundY = (ss, dd) => this.track.heightAt(ss) + this.track.surfaceHeight(ss, dd, contact?.id) + this.world.rampOffset(ss, dd);
     const terrainPitch = Math.atan2(groundY(s + ca * 0.7, d + sa * 0.7) - groundY(s - ca * 0.7, d - sa * 0.7), 1.4);
-    // 空中：身体顺着飞行轨迹微微抬头/低头
     const targetPitch = grounded ? terrainPitch : Math.max(-0.5, Math.min(0.5, Math.atan2(r.vy, Math.max(4, r.v)) * 0.6));
     this.catPitch = (this.catPitch || 0) + (targetPitch - (this.catPitch || 0)) * Math.min(1, dt * (grounded ? 18 : 5));
-    root.rotation.order = 'YXZ'; // 先转朝向，再沿自身前后方向俯仰
+    root.rotation.order = 'YXZ';
     root.rotation.set(this.catPitch, yaw, 0);
 
     // 商店预览：原地转圈展示
     if (this.mode === 'hub' && this.previewSpin) root.rotation.y = yaw + t * 1.2;
 
-    // —— 姿态 ——
-    const speedK = Math.min(1, r.v / 25);
+    // —— 姿态与生动滑雪动作（头部随弯道望向、屈膝下压、落地缓冲、起跳伸展、冲线欢呼） ——
+    const speedK = Math.min(1, r.v / 26);
+    this.landSquash = Math.max(0, this.landSquash - dt * 1.45);
+    this.jumpStretch = Math.max(0, this.jumpStretch - dt * 1.35);
+    const squash = this.landSquash;
+    const stretch = this.jumpStretch;
+
     if (this.mode === 'hub') {
-      // 待机：轻轻上下呼吸，挥动右手
-      lean.rotation.set(0, 0, 0);
-      lean.position.y = Math.sin(t * 2.2) * 0.02;
+      lean.rotation.set(0, 0, Math.sin(t * 1.4) * 0.03);
+      lean.position.y = Math.sin(t * 2.2) * 0.025;
+      lean.scale.set(1, 1, 1);
+      parts.head.rotation.set(Math.sin(t * 1.6) * 0.05, Math.sin(t * 1.1) * 0.22, 0);
       parts.arms[1].rotation.z = 0.55 + Math.max(0, Math.sin(t * 2.5)) * 1.6;
       parts.arms[0].rotation.z = -0.55;
     } else if (this.mode === 'aim') {
-      // 拉弓：身体后仰
-      lean.rotation.set(this.pull.power * 0.15, 0, 0);
-      lean.position.y = 0;
-      parts.arms[0].rotation.z = -0.9;
-      parts.arms[1].rotation.z = 0.9;
+      lean.rotation.set(this.pull.power * 0.22, 0, -this.pull.aimX * 0.14);
+      lean.position.y = -this.pull.power * 0.06;
+      lean.scale.set(1 + this.pull.power * 0.06, 1 - this.pull.power * 0.08, 1);
+      parts.head.rotation.set(-this.pull.power * 0.14, this.pull.aimX * 0.35, 0);
+      parts.arms[0].rotation.z = -0.95 - this.pull.power * 0.25;
+      parts.arms[1].rotation.z = 0.95 + this.pull.power * 0.25;
     } else {
-      // 滑行：向转弯方向侧身，速度越快身体越压低
-      //   侧身只作用在上半身（lean），雪橇单独贴地，所以滑刀不会插进雪里
-      let roll = Math.max(-0.4, Math.min(0.4, -r.a * 0.6));
-      let pitch = -0.15 * speedK;
+      const carvePump = !r.airborne && r.v > 4 ? Math.sin(t * (7 + speedK * 6)) * 0.025 * (0.3 + Math.abs(r.a) * 1.4) : 0;
+      let roll = Math.max(-0.52, Math.min(0.52, -r.a * 0.68));
+      let pitch = -0.18 * speedK - r.tuck * 0.38 + r.brake * 0.28 + squash * 0.4;
+      if (r.airborne && Math.abs(r.trickSpin) > 0.2) {
+        pitch -= 0.24;
+        roll += Math.sin(r.trickSpin) * 0.28;
+      }
+      if (r.finished) {
+        pitch = -0.05;
+        roll = Math.sin(t * 8) * 0.18;
+      }
       if (r.stumble > 0) {
-        roll += Math.sin(t * 35) * 0.35 * r.stumble;
-        pitch += Math.sin(t * 28) * 0.2 * r.stumble;
+        roll += Math.sin(t * 35) * 0.38 * r.stumble;
+        pitch += Math.sin(t * 28) * 0.22 * r.stumble;
       }
       if (r.falling) {
         roll += t * 8;
         pitch += t * 5;
       }
       lean.rotation.set(pitch, 0, roll);
-      // 侧倾时以脚底为轴，外侧的脚会往下压；把身体抬高一点，保证脚始终踩在板面上而不是陷进雪里
-      lean.position.y = Math.abs(Math.sin(roll)) * 0.17 + (r.airborne ? 0 : -0.04 * speedK);
-      // 空中张开双臂
-      const armOpen = r.airborne ? 1.4 : 0.55;
-      parts.arms[0].rotation.z += (-armOpen - parts.arms[0].rotation.z) * Math.min(1, dt * 8);
-      parts.arms[1].rotation.z += (armOpen - parts.arms[1].rotation.z) * Math.min(1, dt * 8);
+      const sy = Math.max(0.74, Math.min(1.18, 1 - squash * 0.72 + stretch * 0.45 - r.tuck * 0.12));
+      const sxz = 1 / Math.sqrt(sy);
+      lean.scale.set(sxz, sy, sxz);
+      lean.position.y = Math.abs(Math.sin(roll)) * 0.16 + (r.airborne ? 0.04 : -0.04 * speedK - r.tuck * 0.13 + carvePump - squash * 0.12);
+
+      const headYaw = Math.max(-0.55, Math.min(0.55, -r.a * 0.5));
+      const headPitch = r.tuck * 0.34 - (r.airborne ? 0.12 : 0);
+      parts.head.rotation.set(headPitch, headYaw, roll * 0.25);
+
+      const armOpen = r.finished
+        ? 2.25 + Math.sin(t * 14) * 0.25
+        : r.airborne ? 1.55 : r.tuck > 0.2 ? 0.18 : 0.55 + r.brake * 0.55 + Math.abs(r.a) * 0.32;
+      parts.arms[0].rotation.z += (-armOpen - parts.arms[0].rotation.z) * Math.min(1, dt * 10);
+      parts.arms[1].rotation.z += (armOpen - parts.arms[1].rotation.z) * Math.min(1, dt * 10);
     }
-    // 右手向前伸出去握雪橇的提绳（腾空时收回一些）
-    const reach = this.mode === 'slide' || this.mode === 'over' ? (r.airborne ? 0.35 : 0.85) : 0.3;
+    const reach = this.mode === 'slide' || this.mode === 'over' ? (r.finished ? 0.2 : r.airborne ? 0.35 : r.tuck > 0.2 ? 0.5 : 0.85) : 0.3;
     parts.arms[1].rotation.x += (reach - parts.arms[1].rotation.x) * Math.min(1, dt * 8);
-    // 雪橇：只做很小的立刃角，并稍微抬高避免滑刀穿进地面
     if (parts.sled) {
       if (r.falling) {
-        // 掉下悬崖：雪橇跟着身体一起翻滚
         parts.sled.rotation.copy(lean.rotation);
       } else {
-        const edge = this.mode === 'slide' || this.mode === 'over' ? lean.rotation.z * 0.18 : 0;
-        parts.sled.rotation.set(0, 0, edge);
-        parts.sled.position.y = Math.abs(Math.sin(edge)) * 0.2;
+        const sliding = this.mode === 'slide' || this.mode === 'over';
+        const edge = sliding ? lean.rotation.z * (0.28 + r.brake * 0.22) : 0;
+        const crabYaw = sliding ? (r.a - r.m) * 0.65 + r.brake * (r.a >= 0 ? -0.22 : 0.22) : 0;
+        const noseLift = sliding && r.airborne ? 0.16 : 0;
+        parts.sled.rotation.set(noseLift, crabYaw, edge);
+        parts.sled.position.y = Math.abs(Math.sin(edge)) * 0.22;
       }
     }
 
@@ -808,18 +995,39 @@ export class Game {
     this.shadow.rotation.order = 'YXZ';
     this.shadow.rotation.set(terrainPitch, yaw, 0); // 影子也顺着坡面倾斜，避免半截埋进雪里
 
-    // —— 滑行特效：雪橇划痕、转弯扬雪、火箭尾焰粒子、侧风雪雾 ——
+    // —— 真实滑雪特效：定向刻雪雪浪、冰面冰晶碎屑、深雪粉浪、高速气流尾迹 ——
     if (this.mode === 'slide' && !this.paused) {
       if (grounded && !r.falling) {
         this.trail.push(this.track.toWorld(s, d, groundH, this.tmp2), yaw);
-        if (Math.abs(r.a) > 0.25 && r.v > 6 && Math.random() < 0.6) {
-          const side = Math.sign(r.a);
-          this.track.toWorld(s, d + side * 0.4, groundH + 0.1, this.tmp2);
-          this.particles.emit(this.tmp2, { n: 2, speed: 2.5, up: 2.5, size: 0.3, life: 0.5 });
+        const carvePower = Math.abs(r.a) + r.slip * 1.4 + r.brake * 1.1;
+        if (carvePower > 0.22 && r.v > 4.5 && Math.random() < Math.min(0.95, 0.35 + carvePower * 0.65)) {
+          const outSide = r.a === 0 ? (Math.random() < 0.5 ? -1 : 1) : -Math.sign(r.a);
+          const hd = this.track.headingAt(s);
+          const sprayV = Math.min(9, 2.4 + r.v * 0.16 + r.brake * 3.2);
+          const sprayDir = { x: Math.cos(hd) * outSide * sprayV, z: Math.sin(hd) * outSide * sprayV };
+          const iceCol = r.surface === 'ice' ? 0xc8f6ff : this.level.chapter.snow;
+          this.track.toWorld(s - 0.25, d + outSide * 0.35, groundH + 0.12, this.tmp2);
+          this.particles.emit(this.tmp2, {
+            n: r.brake > 0.3 ? 5 : 3,
+            color: r.surface === 'ice' ? iceCol : 0xffffff,
+            speed: 1.8 + r.brake * 2.2,
+            up: 2.0 + r.v * 0.06 + r.brake * 1.6,
+            size: r.surface === 'ice' ? 0.22 : 0.34,
+            life: 0.55,
+            dir: sprayDir,
+          });
         }
-        if (r.surface === 'deep' && r.v > 2 && Math.random() < 0.5) {
-          this.particles.emit(this.track.toWorld(s, d, 0.3, this.tmp2), { n: 3, speed: 3, up: 3, size: 0.4, life: 0.6 });
+        if (r.v > 18 && Math.random() < 0.45) {
+          this.track.toWorld(s - 0.7, d + (Math.random() - 0.5) * 0.4, groundH + 0.08, this.tmp2);
+          this.particles.emit(this.tmp2, { n: 2, color: 0xf4f9ff, speed: 1.5, up: 1.4, size: 0.24, life: 0.4, grav: 0.5 });
         }
+        if (r.surface === 'deep' && r.v > 2 && Math.random() < 0.65) {
+          this.particles.emit(this.track.toWorld(s, d, 0.3, this.tmp2), { n: 4, speed: 3.4, up: 3.4, size: 0.44, life: 0.65 });
+        }
+      }
+      if (r.feverT > 0 && Math.random() < 0.65) {
+        this.track.toWorld(s - 0.5, d, vis + 0.45, this.tmp2);
+        this.particles.emit(this.tmp2, { n: 2, color: 0xffd54f, speed: 2, up: 1.5, size: 0.24, life: 0.45, grav: 0.1 });
       }
       if (r.rocketT > 0) {
         this.track.toWorld(s - 0.9, d, vis + 0.65, this.tmp2);
@@ -881,38 +1089,37 @@ export class Game {
     }
   }
 
-  /** 更新弹弓绳子和瞄准虚线 */
+  /** 更新弹弓绳子和瞄准虚线（零每帧分配；滑离起点 45 米后自动跳过） */
   updateSling() {
-    // 传说级弹弓：桩顶宝石缓缓旋转
-    for (const o of this.world.slingPosts.children) if (o.name === 'slingGem') o.rotation.y = this.time * 1.5;
-    const span = this.world.slingSpan / 2;
-    const a = this.track.toWorld(SLING.startS, -span, 1.25, new THREE.Vector3());
-    const b = this.track.toWorld(SLING.startS, span, 1.25, new THREE.Vector3());
-    const pouch = new THREE.Vector3();
     const aiming = this.mode === 'hub' || this.mode === 'aim';
+    if (!aiming && this.run.s > 45) return;
+    for (const o of this.world.slingPosts.children) if (o.name === 'slingGem') o.rotation.y = this.time * 1.5;
+    const span = this.world.slingSpan * 0.5;
+    this.track.toWorld(SLING.startS, -span, 1.25, _slingA);
+    this.track.toWorld(SLING.startS, span, 1.25, _slingB);
     if (aiming) {
-      // 绳子勾在猫背后
       const p = this.slingCatPos();
-      this.track.toWorld(p.s - 0.35, p.d, 1.0, pouch); // 挂在夹克背后
+      this.track.toWorld(p.s - 0.35, p.d, 1.0, _slingPouch);
     } else {
-      // 发射后绳子弹回并抖动
       const wob = Math.sin(this.run.t * 40) * Math.exp(-this.run.t * 4) * 0.6;
-      this.track.toWorld(SLING.startS + wob, 0, 1.0, pouch);
+      this.track.toWorld(SLING.startS + wob, 0, 1.0, _slingPouch);
     }
-    placeBetween(this.ropeL, a, pouch);
-    placeBetween(this.ropeR, b, pouch);
+    placeBetween(this.ropeL, _slingA, _slingPouch);
+    placeBetween(this.ropeR, _slingB, _slingPouch);
 
-    // 瞄准虚线：显示发射方向，长度随力度变化
     const show = this.mode === 'aim' && this.pull.power > 0.05;
     const p = this.slingCatPos();
     const ang = -this.pull.aimX * SLING.maxAim;
-    this.aimDots.forEach((dot, k) => {
+    const sweet = this.pull.power >= PHYS.perfectLaunchLow && this.pull.power <= PHYS.perfectLaunchHigh;
+    for (let k = 0; k < this.aimDots.length; k++) {
+      const dot = this.aimDots[k];
       dot.visible = show && k < 3 + this.pull.power * 7;
-      if (!dot.visible) return;
+      if (!dot.visible) continue;
       const dist = 2.5 + k * 2.2;
       this.track.toWorld(p.s + Math.cos(ang) * dist, p.d + Math.sin(ang) * dist, 0.25, dot.position);
-      dot.scale.setScalar(1 - k * 0.06);
-    });
+      dot.scale.setScalar((1 - k * 0.06) * (sweet ? 1.2 : 1));
+    }
+    if (show && this.aimDots[0]) this.aimDots[0].material.color.setHex(sweet ? 0xffd54f : 0xffffff);
   }
 
   /**
@@ -973,14 +1180,19 @@ export class Game {
       this.camInit = true;
     }
     this.camera.lookAt(this.camLook);
+    // 压弯镜头轻微侧倾（Camera Roll），增强真实高山滑雪的贴弯沉浸感
+    const targetRoll = this.mode === 'slide' && !r.falling ? -r.a * 0.075 : 0;
+    this.camRoll += (targetRoll - this.camRoll) * Math.min(1, dt * 6);
+    if (Math.abs(this.camRoll) > 0.0005) this.camera.rotateZ(this.camRoll);
     // 镜头震动
     if (this.shake > 0) {
       this.camera.position.x += (Math.random() - 0.5) * this.shake * 0.5;
       this.camera.position.y += (Math.random() - 0.5) * this.shake * 0.5;
       this.shake = Math.max(0, this.shake - dt * 2);
     }
-    // 视野：竖屏时适当加宽；速度越快视野越大，产生速度感
-    const speedFov = this.mode === 'slide' ? Math.min(12, r.v * 0.3) + (r.rocketT > 0 ? 6 : 0) : 0;
+    // 视野：竖屏时适当加宽；速度/俯冲/火箭/心流越强视野越大
+    const speedFov = this.mode === 'slide'
+      ? Math.min(12, r.v * 0.3) + r.tuck * 4.5 + (r.rocketT > 0 ? 6 : 0) + (r.feverT > 0 ? 4 : 0) : 0;
     const fov = this.baseFov + speedFov;
     if (Math.abs(this.camera.fov - fov) > 0.05) {
       this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 4);

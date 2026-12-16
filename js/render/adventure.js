@@ -360,7 +360,7 @@ function village(level, track, clear, batchAt, bankHeight) {
         if (cabins.some((cabin) => Math.hypot(cabin.x - point.x, cabin.z - point.z) < 10)) continue;
         cabins.push({ x: point.x, z: point.z });
         const house = { d: offset, w: 5.7 + variation(seed + 2) * 2, h: 3.8 + variation(seed + 3) * 1.6, s1: distance + 3.5 };
-        const [wall, trim, accent] = SKINS[level.chapter.id - 1];
+        const [wall, trim, accent] = SKINS[level.chapter.biome ?? ((level.chapter.id - 1) % SKINS.length)];
         const skin = index === 1 ? [accent, trim, wall] : [wall, trim, accent];
         chalet(batchAt(distance), house, distance - 3.5, skin, level.chapter.snow, base, true);
       }
@@ -369,34 +369,50 @@ function village(level, track, clear, batchAt, bankHeight) {
   return cabins;
 }
 
-/** 弹跳点以触发线为中心。菌盖、泉眼都贴合坡面，不能像普通跳台一样提前抬起角色。 */
-function springPad(batch, spring, skin) {
+/**
+ * 地图主题适配弹跳垫：随玩家所选地图的 springStyle 切换完全对应的造型与配色！
+ *   snow(冰蓝雪垫) / forest(苔藓木桩) / ice(冰晶棱阵) / canyon(峡谷气流口) / night(暖灯跳环) /
+ *   aurora(极光符文阵) / sakura(巨型粉樱花垫) / candy(马卡龙软糖垫) / volcano(沸腾温泉) / mushroom(弹跳蘑菇)
+ */
+const SPRING_THEMES = {
+  snow:     { rings: [[1, 0.04, 0x90caf9], [0.9, 0.2, 0x29b6f6], [0.74, 0.28, 0xe1f5fe], [0.46, 0.34, 0xffffff], [0, 0.36]], knob: 0xffffff, arrow: 0x0288d1, puff: 0xe1f5fe, shape: 'puff' },
+  forest:   { rings: [[1, 0.04, 0x5d4037], [0.92, 0.22, 0x8d6e63], [0.78, 0.28, 0x66bb6a], [0.48, 0.32, 0xa5d6a7], [0, 0.34]], knob: 0x43a047, arrow: 0xfff59d, puff: 0xc8e6c9, shape: 'puff' },
+  ice:      { rings: [[1, 0.04, 0x29b6f6], [0.88, 0.22, 0x4dd0e1], [0.72, 0.25, 0x84ffff], [0.44, 0.3, 0xe0f7fa], [0, 0.34]], knob: 0xb2ebf2, arrow: 0x006064, puff: 0xa7f5ff, shape: 'box' },
+  canyon:   { rings: [[1, 0.04, 0x8d4e38], [0.9, 0.2, 0xd87a4a], [0.76, 0.14, 0xffb74d], [0.48, 0.18, 0xffe082], [0, 0.22]], knob: 0xa16045, arrow: 0xffffff, puff: 0xffe0b2, shape: 'puff' },
+  night:    { rings: [[1, 0.04, 0x3949ab], [0.9, 0.22, 0x5c6bc0], [0.76, 0.26, 0xffca28], [0.46, 0.3, 0xfff59d], [0, 0.32]], knob: 0xffe082, arrow: 0x283593, puff: 0xffe082, shape: 'light' },
+  aurora:   { rings: [[1, 0.04, 0x1b5e7a], [0.88, 0.2, 0x26c6da], [0.72, 0.24, 0x64ffda], [0.42, 0.28, 0xb388ff], [0, 0.32]], knob: 0x64ffda, arrow: 0xffffff, puff: 0x64ffda, shape: 'light' },
+  sakura:   { rings: [[1, 0.04, 0xf48fb1], [0.92, 0.22, 0xf8bbd0], [0.76, 0.28, 0xffcdd2], [0.42, 0.34, 0xfff176], [0, 0.36]], knob: 0xff80ab, arrow: 0xc2185b, puff: 0xffb7d5, shape: 'puff' },
+  candy:    { rings: [[1, 0.04, 0xba68c8], [0.92, 0.24, 0xff80ab], [0.74, 0.32, 0x80d8ff], [0.44, 0.38, 0xfff59d], [0, 0.42]], knob: 0xffffff, arrow: 0xe91e63, puff: 0xffd1ec, shape: 'puff' },
+  volcano:  { rings: [[1, 0.04, 0x5d4a44], [0.88, 0.19, 0xff7043], [0.76, 0.12, 0x16b8cc], [0.5, 0.13, 0x89fff4], [0, 0.15]], knob: 0x4a3b38, arrow: 0xffffff, puff: 0xffe0d0, shape: 'puff' },
+  mushroom: { rings: [[1, 0.04, 0xffe7a2], [0.95, 0.19, 0xb82c5a], [0.88, 0.26, 0xff4858], [0.52, 0.36, 0xff7052], [0, 0.4]], knob: 0xfff5ce, arrow: 0xffefab, puff: 0xfff5ce, shape: 'puff' },
+};
+
+function springPad(batch, spring, skin, styleName) {
   const { s: center, d: offset, w: width } = spring;
-  const geyser = spring.type === 'geyser';
-  const radius = width / 2;
-  /** 同心环共用轮廓点，保证外缘正好覆盖触发宽度。 */
+  const st = SPRING_THEMES[styleName] || SPRING_THEMES[spring.type === 'geyser' ? 'volcano' : 'mushroom'];
+  const radius = width * 0.5;
   const point = (angle, scale, lift) => {
     const distance = center + Math.cos(angle) * radius * scale * 0.8;
     const lateral = offset + Math.sin(angle) * radius * scale;
     return [distance, lateral, batch.track.bankAt(distance, lateral) + lift];
   };
-  const rings = geyser
-    ? [[1, 0.04, skin[3]], [0.88, 0.19, 0xffc06a], [0.78, 0.12, 0x16b8cc], [0.54, 0.13, 0x89fff4], [0, 0.14]]
-    : [[1, 0.04, 0xffe7a2], [0.95, 0.19, 0xb82c5a], [0.88, 0.26, 0xff4858], [0.52, 0.36, 0xff7052], [0, 0.4]];
+  const rings = st.rings;
+  const topLift = rings[rings.length - 1][1] + 0.04;
   span(0, Math.PI * 2, Math.PI / 10, (first, last, index) => {
     for (let ring = 0; ring < rings.length - 1; ring++) {
       const [outer, high, color] = rings[ring], [inner, low] = rings[ring + 1];
       batch.quad(color, point(first, outer, high), point(last, outer, high), point(last, inner, low), point(first, inner, low));
     }
     if (index % 2) return;
-    if (geyser) batch.part('puff', index % 4 ? skin[3] : 0x946353, ...point(first, 0.92, 0.1), 0.56, 0.42, 0.47);
-    else batch.part('puff', 0xfff5ce, ...point(first, 0.68, 0.32), 0.43, 0.11, 0.36);
+    const p = point(first, styleName === 'mushroom' ? 0.68 : 0.88, styleName === 'mushroom' ? 0.32 : 0.18);
+    if (st.shape === 'light') batch.part('light', st.knob, ...p, 0.32, 0.38, 0.32);
+    else if (st.shape === 'box') batch.part('box', st.knob, ...p, 0.36, 0.65, 0.36, 0.25);
+    else batch.part('puff', st.knob, ...p, 0.46, styleName === 'mushroom' ? 0.12 : 0.32, 0.42);
   });
-  // 双折箭头和加速带区分开，指向弹起后的前进方向。
   for (const shift of [-0.35, 0.22]) {
     for (const side of SIDES) {
-      const lift = batch.track.bankAt(center, offset) + (geyser ? 0.19 : 0.44);
-      batch.quad(geyser ? 0xffffff : 0xffefab, [center + shift, offset, lift], [center + shift - 0.32, offset + side * 0.72, lift],
+      const lift = batch.track.bankAt(center, offset) + topLift;
+      batch.quad(st.arrow, [center + shift, offset, lift], [center + shift - 0.32, offset + side * 0.72, lift],
         [center + shift - 0.11, offset + side * 0.72, lift], [center + shift + 0.21, offset, lift]);
     }
   }
@@ -417,26 +433,27 @@ function halfPipe(batch, section, skin) {
   });
 }
 
-/** 雪崩和泉雾共用低多边形粒子、颜色和临时变换，单帧只提交一次更新。 */
-function movingSnow(root, track, assets, springs, avalanche) {
-  const geysers = springs.filter((spring) => spring.type === 'geyser');
+/** 雪崩和主题弹簧上升气雾共用低多边形粒子，单帧只提交一次更新。 */
+function movingSnow(root, track, assets, springs, avalanche, springStyle) {
   const waveCount = 84, sprayCount = 28;
   const snowCount = avalanche ? waveCount + sprayCount : 0;
-  const count = snowCount + geysers.length * 8;
+  const count = snowCount + springs.length * 6;
   if (!count) return null;
   const cloud = new THREE.InstancedMesh(assets.puff, assets.solid, count);
   const obj = new THREE.Object3D();
   const color = new THREE.Color();
-  // 雪墙沿赛道移动，不沿用首帧包围球；远离玩家时直接停更并隐藏。
   cloud.frustumCulled = false;
   cloud.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   cloud.visible = false;
   root.add(cloud);
+  const st = SPRING_THEMES[springStyle] || SPRING_THEMES.snow;
   for (let index = 0; index < count; index++) {
-    cloud.setColorAt(index, color.setHex([0xc0e5fa, 0xf4fdff, 0x91bfe6, 0xffffff][index % 4]));
+    const hex = index < snowCount
+      ? [0xc0e5fa, 0xf4fdff, 0x91bfe6, 0xffffff][index % 4]
+      : (index % 2 ? st.puff : st.knob);
+    cloud.setColorAt(index, color.setHex(hex));
   }
   let cursor;
-  /** 粒子中心跟随当地坡面和半管，不创建逐帧临时模型。 */
   const puff = (distance, offset, lift, size, tall, depth) => {
     track.toWorld(distance, offset, track.bankAt(distance, offset) + lift, obj.position);
     obj.rotation.set(0, -track.headingAt(distance), lift * 0.23);
@@ -444,7 +461,6 @@ function movingSnow(root, track, assets, springs, avalanche) {
     obj.updateMatrix();
     cloud.setMatrixAt(cursor++, obj.matrix);
   };
-  /** 只消费物理给出的前沿；居中雪浪在追近时降低，侧面喷雪仍能提示危险。 */
   return (run, time) => {
     cursor = 0;
     const front = run.avalancheS, gap = run.s - front;
@@ -466,7 +482,6 @@ function movingSnow(root, track, assets, springs, avalanche) {
           puff(front + age * (2 + side * 7), offset, height * (0.5 + 5 * Math.sin(age * Math.PI)), radius, radius, radius);
         }
       }
-      // 主雪墙尚在跟随镜头后方时，先吹过两侧的粉雪提示距离；不在角色正前方堆积大雪团。
       const pressure = Math.min(1, (24 - gap) / 16);
       if (pressure > 0) {
         for (let index = 0; index < sprayCount; index++) {
@@ -479,13 +494,14 @@ function movingSnow(root, track, assets, springs, avalanche) {
         }
       }
     }
-    for (const spring of geysers) {
+    for (const spring of springs) {
       if (Math.abs(spring.s - run.s) > 130) continue;
-      for (let index = 0; index < 8; index++) {
-        const age = (time * 0.78 + index / 8) % 1;
-        const size = 0.06 + Math.sin(age * Math.PI) * 0.36;
-        puff(spring.s + Math.sin(index) * 0.55, spring.d + (index % 2 ? 1 : -1) * (0.68 + age * 0.49),
-          0.15 + age * 2.4, size, size * 1.4, size);
+      for (let index = 0; index < 6; index++) {
+        const age = (time * 0.85 + index / 6) % 1;
+        const size = 0.06 + Math.sin(age * Math.PI) * 0.32;
+        const ang = index * 1.05 + time * 1.2;
+        puff(spring.s + Math.cos(ang) * 0.6, spring.d + Math.sin(ang) * (0.7 + age * 0.4),
+          0.18 + age * 2.3, size, size * 1.35, size);
       }
     }
     cloud.count = cursor;
@@ -498,7 +514,8 @@ function movingSnow(root, track, assets, springs, avalanche) {
 export function buildAdventure(world, clear, bankHeight) {
   const { level, track, root } = world;
   const { chapter, structures = [], sections = [], springs = [] } = level;
-  const skin = SKINS[chapter.id - 1];
+  const biomeIdx = chapter.biome ?? ((chapter.id - 1) % SKINS.length);
+  const skin = SKINS[biomeIdx];
   const batches = new Map();
   /** 同一区间的村落、洞口和弹跳点共用静态批次。 */
   const batchAt = (distance) => {
@@ -509,8 +526,8 @@ export function buildAdventure(world, clear, bankHeight) {
   const cabins = village(level, track, clear, batchAt, bankHeight);
   for (const deck of structures) {
     const batch = batchAt(deck.s0);
-    const style = deck.style ?? chapter.id;
-    const palette = SKINS[style - 1];
+    const style = deck.style ?? (biomeIdx + 1);
+    const palette = SKINS[((style - 1) % SKINS.length + SKINS.length) % SKINS.length];
     const start = Math.min(deck.s1, deck.s0 + (deck.rise || 0));
     if (start > deck.s0) approach(batch, deck, start, chapter.snow);
     if (start >= deck.s1) continue;
@@ -518,7 +535,8 @@ export function buildAdventure(world, clear, bankHeight) {
     else spanDeck(batch, deck, start, palette, chapter.snow);
     if (deck.type === 'tunnel') tunnelWalls(batch, deck, start, palette, chapter.snow, style);
   }
-  for (const spring of springs) springPad(batchAt(spring.s), spring, skin);
+  const springStyle = chapter.springStyle || chapter.id;
+  for (const spring of springs) springPad(batchAt(spring.s), spring, skin, springStyle);
   for (const section of sections) {
     if (section.type === 'halfPipe') halfPipe(batchAt(section.s0), section, skin);
   }
@@ -529,5 +547,5 @@ export function buildAdventure(world, clear, bankHeight) {
     light: new THREE.MeshBasicMaterial(),
   };
   for (const batch of batches.values()) batch.commit(root, assets);
-  return { cabins, sync: movingSnow(root, track, assets, springs, level.avalanche) };
+  return { cabins, sync: movingSnow(root, track, assets, springs, level.avalanche, springStyle) };
 }

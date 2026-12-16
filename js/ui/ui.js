@@ -5,30 +5,33 @@
 // 每日福利和设置两个面板的内容在 panels.js 里。
 // =============================================================
 import {
-  UPGRADES, UPGRADE_KEYS, upgradeCost, ITEMS, ITEM_KEYS, CAT_SKINS, SKI_SKINS, CHAPTERS,
-  SLING_TIERS, slingTier, recommendedLevel, REDEEM_CODES,
+  UPGRADES, UPGRADE_KEYS, upgradeCost, ITEMS, ITEM_KEYS, CAT_SKINS, SKI_SKINS, MAP_SKINS,
+  SLING_TIERS, slingTier, recommendedLevel, REDEEM_CODES, getMapSkin,
 } from '../core/config.js';
-import { LEVEL_COUNT, PER_CHAPTER } from '../core/levels.js';
-import { save, persist, totalStars, resetSave, canAfford, spend, coinText } from '../core/storage.js';
-import { sfx, setEnabled } from '../audio.js';
+import { LEVEL_COUNT } from '../core/levels.js';
+import {
+  save, persist, totalStars, resetSave, canAfford, spend, coinText,
+  canAffordDiamond, spendDiamond, diamondText, hasItem, itemCountText,
+} from '../core/storage.js';
+import { sfx, setEnabled, setBgmEnabled } from '../audio.js';
 import { track as trackDaily, canSignin, hasClaimable, today } from '../core/daily.js';
 import { platform } from '../platform/index.js';
 import {
-  box, button, circle, coin, diagOf, emoji, measure, pill, roundButton, roundRect, row, rowWidth, star, text, wrap,
+  box, button, circle, coin, diamond, diagOf, emoji, measure, pill, roundButton, roundRect, row, rowWidth, star, text, wrap,
 } from './draw.js';
 import { popEase, hot, tap } from './kit.js';
 import { skiSwatch, swatch, upgradeIcon } from './icons.js';
 import { drawRoute } from './route.js';
-import { paintDaily, paintSettings } from './panels.js';
+import { paintDaily, paintSettings, paintRecharge } from './panels.js';
 
 /**
- * 选关页每张地图卡片里关卡格子的排法：4 列，每格是这一关的路线小图，下面跟着三颗星
- *   LV_TILE_H 小图高度；LV_ROW_H 每行高度；CHAPTER_H 一张卡片占的高度（含卡片之间的间距）
+ * 选关页平铺 1~1000 关网格布局：4 列 × 250 行（虚拟列表只画可见行）
+ *   LV_TILE_H 路线小图高度；LV_ROW_H 每行高度
  */
 const LV_COLS = 4;
 const LV_TILE_H = 58;
 const LV_ROW_H = 92;
-const CHAPTER_H = 102 + LV_ROW_H * Math.ceil(PER_CHAPTER / LV_COLS);
+const TOTAL_ROWS = Math.ceil(LEVEL_COUNT / LV_COLS);
 
 /**
  * 路线小图的底：白色上面淡淡晕一层地图的颜色，白色的路线描边在上面看得清
@@ -84,12 +87,12 @@ function resultTip(result) {
   return result.stars < 3 ? '吃到全部 3 条小鱼干就能拿满三星！' : '完美！三星通关！';
 }
 
-/** 按十个章节画刻度，核心每格三级、收入每格两级，未满一格时按比例填充。 */
+/** 固定画 10 格升级刻度，按满级百分比平滑填充。 */
 function drawUpgradeProgress(ctx, key, level, left, top, width) {
-  const count = CHAPTERS.length;
+  const count = 10;
   const gap = 2;
   const cellWidth = (width - gap * (count - 1)) / count;
-  const progress = level * count / UPGRADES[key].max;
+  const progress = (level * count) / UPGRADES[key].max;
   for (let index = 0; index < count; index++) {
     const start = left + index * (cellWidth + gap);
     const fill = Math.min(1, progress - index);
@@ -118,6 +121,7 @@ export class UI {
       onPause: () => { sfx.click(); this.pause(); },
       onRestart: () => { sfx.click(); game.restart(); },
       onItem: (k) => game.useItem(k),
+      onJump: () => game.triggerJump(),
     });
     // 切到后台时自动暂停
     platform.onHide(() => { if (game.mode === 'slide') this.pause(); });
@@ -238,26 +242,32 @@ export class UI {
     const g = this.hubGeo(st);
     const short = g.short;
 
-    // —— 顶部：金币、星星 ——
-    const coins = [{ t: 'coin', size: 18 }, { t: 'gap', size: 4 }, { t: 'text', s: coinText(), size: 18 }];
-    const stars = [{ t: 'text', s: '★', size: 18, color: '#ffd54f' }, { t: 'gap', size: 4 }, { t: 'text', s: `${totalStars()}/${LEVEL_COUNT * 3}`, size: 18 }];
-    const wa = rowWidth(c, coins) + 22, wb = rowWidth(c, stars) + 22;
-    const x0 = W / 2 - (wa + 10 + wb) / 2;
-    pill(c, x0 + wa / 2, st.T + 25, coins);
-    pill(c, x0 + wa + 10 + wb / 2, st.T + 25, stars);
+    // —— 顶部：金币、钻石（可点充值）、星星 ——
+    const coins = [{ t: 'coin', size: 16 }, { t: 'gap', size: 4 }, { t: 'text', s: coinText(), size: 16 }];
+    const dias = [
+      { t: 'diamond', size: 16 }, { t: 'gap', size: 4 },
+      { t: 'text', s: diamondText(), size: 16, color: '#80e8ff' },
+      { t: 'gap', size: 4 }, { t: 'text', s: '+', size: 15, color: '#ffe082' },
+    ];
+    const stars = [{ t: 'text', s: '★', size: 16, color: '#ffd54f' }, { t: 'gap', size: 3 }, { t: 'text', s: `${totalStars()}/${LEVEL_COUNT * 3}`, size: 15 }];
+    const wa = rowWidth(c, coins) + 18, wd = rowWidth(c, dias) + 18, wb = rowWidth(c, stars) + 18;
+    const x0 = W / 2 - (wa + 8 + wd + 8 + wb) / 2;
+    pill(c, x0 + wa / 2, st.T + 25, coins, { h: 28, padX: 9, padL: 9 });
+    pill(c, x0 + wa + 8 + wd / 2, st.T + 25, dias, { h: 28, padX: 9, padL: 9 });
+    L.hot(x0 + wa + 6, st.T + 9, wd + 4, 34, tap(() => this.openRecharge()));
+    pill(c, x0 + wa + 8 + wd + 8 + wb / 2, st.T + 25, stars, { h: 28, padX: 9, padL: 9 });
 
-    // —— 关卡名 ——
+    // —— 关卡名与当前装备雪场地图 ——
     const id = this.game.levelId;
-    const ch = CHAPTERS[Math.floor((id - 1) / PER_CHAPTER)];
+    const ch = getMapSkin(this.game.mapId || save.equipped.map);
     const titleH = short ? 36 : 44;
-    text(c, `关卡 ${id}`, W / 2, st.T + 56 + titleH / 2, { size: short ? 30 : 38 });
-    // 复用地图胶囊，矮屏也能看到推荐等级，不占用发射区域。
+    text(c, `关卡 ${id} / ${LEVEL_COUNT}`, W / 2, st.T + 56 + titleH / 2, { size: short ? 28 : 34 });
     const target = recommendedLevel(id);
     const behind = UPGRADE_KEYS.some((key) => needsUpgrade(key, target));
     pill(c, W / 2, st.T + 56 + titleH + 17, [
       { t: 'emoji', s: ch.icon, size: 16 }, { t: 'gap', size: 4 },
-      { t: 'text', s: `${ch.name} · 难度 ${this.game.level.rating}`, size: 14 }, { t: 'gap', size: 10 },
-      { t: 'text', s: `核心推荐 ${target} 级`, size: 12, color: behind ? '#ffe082' : '#b9ffdc' },
+      { t: 'text', s: `${ch.name} · 难度 ${this.game.level.rating}`, size: 13 }, { t: 'gap', size: 8 },
+      { t: 'text', s: `推荐 ${target} 级`, size: 12, color: behind ? '#ffe082' : '#b9ffdc' },
     ], { h: 26, bg: 'rgba(20, 35, 60, .75)' });
 
     // —— 左侧一列按钮：每日、选关、商店、设置 ——
@@ -282,17 +292,17 @@ export class UI {
     const upgTop = H - st.B - 10 - cardH;
     UPGRADE_KEYS.forEach((k, i) => this.drawUpgrade(c, L, k, st.L + margin + i * (cardW + 6), upgTop, cardW, short));
 
-    // 本局携带的道具
+    // 本局携带的道具（支持无限道具模式）
     const chipsY = upgTop - 40;
     const chips = ITEM_KEYS.map((k) => {
-      const n = save.items[k];
-      const on = save.carry[k] && n > 0;
+      const avail = hasItem(k);
+      const on = save.carry[k] && avail;
       const items = [
         { t: 'emoji', s: ITEMS[k].icon, size: 18 }, { t: 'gap', size: 4 },
-        { t: 'text', s: n ? `×${n}` : '去购买', size: n ? 14 : 12, color: n ? '#ffffff' : '#ffe082' },
+        { t: 'text', s: avail ? (save.infiniteItems ? '∞' : `×${save.items[k]}`) : '去购买', size: avail ? 14 : 12, color: avail ? '#ffffff' : '#ffe082' },
         { t: 'gap', size: 4 }, { t: 'check', size: 16, on },
       ];
-      return { k, items, w: rowWidth(c, items) + 20, on, empty: !n };
+      return { k, items, w: rowWidth(c, items) + 20, on, empty: !avail };
     });
     const chipsW = chips.reduce((sum, chip) => sum + chip.w, 0) + 8 * (chips.length - 1);
     let cx = (W - chipsW) / 2;
@@ -307,10 +317,11 @@ export class UI {
     });
     text(c, '本局携带', W / 2, chipsY - 12, { size: 12, outline: false, weight: 800, color: '#24476e' });
 
-    // 角色切换：左右箭头 + 中间的名字
+    // 角色切换：左右箭头 + 中间的名字与专属技能
     const owned = this.ownedChars();
     const cur = CAT_SKINS.find((x) => x.id === save.equipped.cat) || CAT_SKINS[0];
-    const nameW = Math.max(150, measure(c, cur.name, 16) + 32);
+    const subTxt = cur.skill ? `⚡ ${cur.skill} · ${cur.skillShort}` : `${owned.indexOf(cur) + 1}/${owned.length}`;
+    const nameW = Math.max(158, measure(c, cur.name, 16) + 32, measure(c, subTxt, 10) + 28);
     const ay = chipsY - 26 - 21;
     const grey = owned.length < 2; // 只有一个角色：箭头变灰
     for (const dir of [-1, 1]) {
@@ -325,7 +336,7 @@ export class UI {
     }
     box(c, W / 2 - nameW / 2, ay - 21, nameW, 42, 21, 'rgba(20, 35, 60, .55)');
     text(c, cur.name, W / 2, ay - 7, { size: 16, outline: false });
-    text(c, `${owned.indexOf(cur) + 1}/${owned.length}`, W / 2, ay + 11, { size: 10, outline: false, weight: 800, color: 'rgba(255, 255, 255, .8)' });
+    text(c, subTxt, W / 2, ay + 11, { size: 10, outline: false, weight: 800, color: cur.skill ? '#ffe082' : 'rgba(255, 255, 255, .8)' });
   }
 
   /**
@@ -425,7 +436,7 @@ export class UI {
 
   /** 主页上勾选/取消“本局携带”某个道具；没有库存就去商店 */
   toggleCarry(k) {
-    if (save.items[k] <= 0) {
+    if (!hasItem(k)) {
       this.shopTab = 'items';
       this.openShop();
       return;
@@ -498,14 +509,14 @@ export class UI {
     this.game.loadLevel(id);
   }
 
-  /** 让选关列表滚到当前关卡所在的那一张地图，当前关卡落在屏幕上方一点的位置（下一次绘制时生效） */
-  scrollLevelsToCurrent() {
-    const id = this.game.levelId - 1;
-    const row = Math.floor((id % PER_CHAPTER) / LV_COLS);
-    this.levelsScrollTo = Math.max(0, Math.floor(id / PER_CHAPTER) * CHAPTER_H + 76 + row * LV_ROW_H - 120);
+  /** 让选关平铺列表滚到指定关卡（默认当前关卡） */
+  scrollLevelsToCurrent(targetId = this.game.levelId) {
+    const rowIdx = Math.floor((Math.max(1, targetId) - 1) / LV_COLS);
+    this.levelsScrollTo = Math.max(0, rowIdx * LV_ROW_H - 92);
     this.levelsLayer.invalidate();
   }
 
+  /** 平铺 1~1000 关选关页：顶部百关快捷跳转 + 虚拟化 4 列网格（仅绘制可见行，流畅 60fps） */
   paintLevels() {
     const L = this.levelsLayer;
     const c = L.ctx;
@@ -521,110 +532,97 @@ export class UI {
     c.fillRect(0, 0, W, st.H);
     roundButton(c, 14 + 23, st.T + 33, 23, '‹', { size: 28 });
     L.hot(14, st.T + 10, 46, 46, tap(() => this.closeLevels()));
-    text(c, '选择关卡', W / 2, st.T + 33, { size: 26 });
+    text(c, `选择关卡 (1~${LEVEL_COUNT})`, W / 2, st.T + 28, { size: 22 });
+    const statTxt = `已解锁 ${save.unlocked}/${LEVEL_COUNT} · ★ ${totalStars()}/${LEVEL_COUNT * 3}`;
+    text(c, statTxt, W / 2, st.T + 50, { size: 12, outline: false, weight: 800, color: '#1b4a80' });
 
-    // 地图卡片列表（可以上下滚动）
-    const top = st.T + 68;
-    const sc = L.scroll('list', 0, top, W, st.H - top, CHAPTERS.length * CHAPTER_H + 20 + st.B);
+    // 右上角“当前”快捷按钮
+    const curW = 54;
+    box(c, W - 14 - curW, st.T + 17, curW, 30, 15, ['#4fc3f7', '#1e88e5'], { border: 2, borderColor: '#ffffff' });
+    text(c, '当前', W - 14 - curW / 2, st.T + 32, { size: 13, outline: false });
+    L.hot(W - 14 - curW, st.T + 17, curW, 30, tap(() => this.scrollLevelsToCurrent(this.game.levelId)));
+
+    // 百关快速跳转胶囊（两行 5 列：1 / 101 / ... / 901，高亮跟随当前滚动区间；必须在 L.scroll 之前注册热点）
+    const barY = st.T + 66;
+    const padX = 12;
+    const pillGap = 5;
+    const pillW = (W - padX * 2 - pillGap * 4) / 5;
+    const pillH = 24;
+    const top = barY + (pillH + 5) * 2 + 6;
+    const viewH = Math.max(80, st.H - top);
+    const contentH = TOTAL_ROWS * LV_ROW_H + 24 + st.B;
+    const curOff = this.levelsScrollTo != null ? Math.min(Math.max(0, contentH - viewH), Math.max(0, this.levelsScrollTo)) : (L.scrollers.list?.offset || 0);
+    const visibleMidId = Math.min(LEVEL_COUNT, Math.max(1, Math.floor((curOff + LV_ROW_H * 1.2) / LV_ROW_H) * LV_COLS + 1));
+    for (let i = 0; i < 10; i++) {
+      const startId = i * 100 + 1;
+      const px = padX + (i % 5) * (pillW + pillGap);
+      const py = barY + Math.floor(i / 5) * (pillH + 5);
+      const active = visibleMidId >= startId && visibleMidId < startId + 100;
+      const unlockedBand = startId <= save.unlocked;
+      box(c, px, py, pillW, pillH, 12, active ? '#1e88e5' : unlockedBand ? 'rgba(255,255,255,.88)' : 'rgba(255,255,255,.45)',
+        active ? { border: 1.5, borderColor: '#ffffff' } : {});
+      text(c, `${startId}+`, px + pillW / 2, py + 12, {
+        size: 11, outline: false, weight: 800, color: active ? '#ffffff' : unlockedBand ? '#1b4a80' : '#78909c',
+      });
+      L.hot(px, py, pillW, pillH, tap(() => this.scrollLevelsToCurrent(startId)));
+    }
+
+    // 平铺 1~1000 关虚拟滚动列表
+    const sc = L.scroll('list', 0, top, W, viewH, contentH);
     if (this.levelsScrollTo != null) {
-      sc.offset = Math.min(sc.max, this.levelsScrollTo);
+      sc.offset = Math.min(sc.max, Math.max(0, this.levelsScrollTo));
       this.levelsScrollTo = null;
     }
     c.save();
     c.beginPath();
-    c.rect(0, top, W, st.H - top);
+    c.rect(0, top, W, viewH);
     c.clip();
     c.translate(0, top - sc.offset);
-    this.drawChapters(c, L, 14, W - 28, sc.offset - CHAPTER_H, sc.offset + (st.H - top) + CHAPTER_H);
+    this.drawFlatLevels(c, L, 14, W - 28, sc.offset - LV_ROW_H, sc.offset + viewH + LV_ROW_H);
     c.restore();
     L.endScroll();
   }
 
-  /**
-   * 依次画出每张地图的卡片：上面是地图名和星星进度，下面每关一格路线小图
-   * @param {number} x 卡片左边缘 @param {number} w 卡片宽度（y 从 0 开始往下排）
-   * @param {number} from @param {number} to 这一帧能看到的范围（上下各多留一张卡片）
-   */
-  drawChapters(c, L, x, w, from, to) {
-    const max = PER_CHAPTER * 3;
-    const gw = (w - 20 - (LV_COLS - 1) * 8) / LV_COLS; // 每个关卡格子的宽度
-    CHAPTERS.forEach((ch, ci) => {
-      const first = ci * PER_CHAPTER + 1;
-      const lockedCh = first > save.unlocked;
-      const y = ci * CHAPTER_H;
-      if (y > to || y + CHAPTER_H < from) return; // 不在屏幕里的地图不用画（滚动时才画得快）
-      let got = 0;
-      const cells = [];
-      for (let k = 0; k < PER_CHAPTER; k++) {
-        const id = first + k;
+  /** 绘制平铺网格中处于可视窗口内的关卡行（统一使用当前装备雪场地图的配色风格） */
+  drawFlatLevels(c, L, x, w, from, to) {
+    const ch = getMapSkin(save.equipped.map);
+    const gw = (w - (LV_COLS - 1) * 8) / LV_COLS;
+    const firstRow = Math.max(0, Math.floor(from / LV_ROW_H));
+    const lastRow = Math.min(TOTAL_ROWS - 1, Math.ceil(to / LV_ROW_H));
+    for (let rowIdx = firstRow; rowIdx <= lastRow; rowIdx++) {
+      const by = 8 + rowIdx * LV_ROW_H;
+      for (let col = 0; col < LV_COLS; col++) {
+        const id = rowIdx * LV_COLS + col + 1;
+        if (id > LEVEL_COUNT) break;
         const stars = save.stars[id] || 0;
-        got += stars;
-        cells.push({ id, stars, locked: id > save.unlocked });
-      }
-
-      // —— 卡片底和头部 ——
-      c.save();
-      c.beginPath();
-      roundRect(c, x, y, w, CHAPTER_H - 16, 22);
-      c.clip();
-      c.fillStyle = ch.night ? 'rgba(30, 40, 80, .8)' : 'rgba(255, 255, 255, .78)';
-      c.fillRect(x, y, w, CHAPTER_H - 16);
-      c.fillStyle = diagOf(c, ch.card, x, y, w, 64);
-      c.fillRect(x, y, w, 64);
-      box(c, x + 14, y + 10, 44, 44, 14, 'rgba(255, 255, 255, .3)');
-      // 地图图标是装饰性的 Emoji：这个平台没有这个字符时，就用序号代替
-      if (emoji(c, ch.icon, x + 36, y + 32, 26) === 'missing') text(c, String(ch.id), x + 36, y + 32, { size: 22, outline: false });
-      text(c, `第 ${ch.id} 张地图`, x + 68, y + 23, { size: 11, outline: false, weight: 800, align: 'left', color: 'rgba(255, 255, 255, .9)' });
-      text(c, ch.name, x + 68, y + 43, { size: 20, outline: false, shadow: 2, align: 'left' });
-      const stTxt = `★ ${got}/${max}`;
-      const pw = measure(c, stTxt, 14) + 20;
-      box(c, x + w - 14 - pw, y + 18, pw, 28, 14, 'rgba(0, 0, 0, .22)');
-      text(c, stTxt, x + w - 14 - pw / 2, y + 33, { size: 14, outline: false, color: '#ffe082' });
-      // 这张地图的星星进度线
-      c.fillStyle = 'rgba(0, 0, 0, .08)';
-      c.fillRect(x, y + 64, w, 5);
-      c.fillStyle = diagOf(c, ['#ffd54f', '#ff9800'], x, 0, x + w, 0);
-      c.fillRect(x, y + 64, (w * got) / max, 5);
-      c.restore();
-
-      // —— 每关一格：这一关的路线小图（4 列 × 5 行）——
-      c.save();
-      if (lockedCh) c.globalAlpha = 0.55; // 还没解锁的地图整体变暗
-      cells.forEach((cell, k) => {
-        const bx = x + 10 + (k % LV_COLS) * (gw + 8);
-        const by = y + 76 + Math.floor(k / LV_COLS) * LV_ROW_H;
+        const locked = id > save.unlocked;
+        const bx = x + col * (gw + 8);
         const cx = bx + gw / 2, cy = by + LV_TILE_H / 2;
-        if (cell.id === this.game.levelId) {
-          // 当前关卡：小图外面一圈光
+
+        if (id === this.game.levelId) {
           roundRect(c, bx - 4, by - 4, gw + 8, LV_TILE_H + 8, 15);
-          c.fillStyle = 'rgba(255, 213, 79, .6)';
+          c.fillStyle = 'rgba(255, 213, 79, .68)';
           c.fill();
         }
-        if (cell.locked) box(c, bx, by, gw, LV_TILE_H, 12, ['#eceff1', '#cfd8dc'], { border: 2.5, borderColor: '#ffffff' });
-        else tileBg(c, bx, by, gw, LV_TILE_H, ch.card[0], ch.night, cell.stars === 3 ? '#ffd54f' : 'rgba(255, 255, 255, .95)');
-        // 格子里只画路线（不叠关卡号，免得挡住路线的起点）；关卡号放在下面星星那一行的左边
-        drawRoute(c, cell.id, bx, by, gw, LV_TILE_H, { color: ch.card[1], plain: cell.locked });
-        if (cell.locked) emoji(c, '🔒', cx, cy + 2, 18);
-        // 星星那一行：左边是关卡号的小圆角牌（宽度跟着数字位数变，三位数也放得下），右边是三颗星
-        const sy = by + LV_TILE_H + 16, num = String(cell.id);
-        const nw = Math.max(17, measure(c, num, 11) + 9);
-        box(c, bx, sy - 9, nw, 18, 9, cell.locked ? ['#eceff1', '#b0bec5'] : ch.card, { border: 1.5, borderColor: '#ffffff' });
-        text(c, num, bx + nw / 2, sy, { size: 11, outline: false });
-        const scx = bx + nw + 4 + (gw - nw - 4) / 2;
-        for (let i = 0; i < 3; i++) star(c, scx + (i - 1) * 12, sy, 9, i < cell.stars);
-        L.hot(bx - 4, by - 8, gw + 8, LV_ROW_H - 8, tap(() => this.pickLevel(cell.id)));
-      });
-      c.restore();
-      if (!lockedCh) return;
+        if (locked) {
+          box(c, bx, by, gw, LV_TILE_H, 12, ['#eceff1', '#cfd8dc'], { border: 2, borderColor: '#ffffff' });
+        } else {
+          tileBg(c, bx, by, gw, LV_TILE_H, ch.card[0], ch.night, stars === 3 ? '#ffd54f' : 'rgba(255, 255, 255, .95)');
+        }
+        drawRoute(c, id, bx, by, gw, LV_TILE_H, { color: ch.card[1], plain: locked });
+        if (locked) emoji(c, '🔒', cx, cy + 2, 18);
 
-      // 没解锁的地图：中间盖一条说明
-      const tip = `通关第 ${first - 1} 关解锁`;
-      const tw = 19 + 6 + measure(c, tip, 14) + 28;
-      const ty = y + 69 + (CHAPTER_H - 16 - 69) * 0.58 - 16;
-      box(c, x + w / 2 - tw / 2, ty, tw, 32, 16, 'rgba(20, 35, 60, .78)');
-      emoji(c, '🔒', x + w / 2 - tw / 2 + 19, ty + 16, 17);
-      text(c, tip, x + w / 2 - tw / 2 + 26, ty + 17, { size: 14, align: 'left' });
-    });
+        // 底部关卡号（1~1000）与三颗星
+        const sy = by + LV_TILE_H + 16;
+        const num = String(id);
+        const nw = Math.max(20, measure(c, num, 10) + 8);
+        box(c, bx, sy - 9, nw, 18, 9, locked ? ['#eceff1', '#b0bec5'] : ch.card, { border: 1.5, borderColor: '#ffffff' });
+        text(c, num, bx + nw / 2, sy, { size: 10, outline: false });
+        const scx = bx + nw + 3 + (gw - nw - 3) / 2;
+        for (let i = 0; i < 3; i++) star(c, scx + (i - 1) * 11, sy, 8.5, i < stars);
+        if (!locked) L.hot(bx - 3, by - 6, gw + 6, LV_ROW_H - 6, tap(() => this.pickLevel(id)));
+      }
+    }
   }
 
   // -----------------------------------------------------------
@@ -639,32 +637,35 @@ export class UI {
     this.shopLayer.invalidate();
   }
 
-  /** 关闭商店：恢复已装备的外观 */
+  /** 关闭商店：恢复已装备的角色、雪橇与地图外观 */
   closeShop() {
     this.shopLayer.visible = false;
     this.game.previewSpin = false;
-    if (this.preview) this.game.rebuildCat();
+    if (this.preview) {
+      if (this.preview.kind === 'map') this.game.applyMap(save.equipped.map);
+      else this.game.rebuildCat();
+    }
     this.preview = null;
     this.showHub(true);
   }
 
   /**
    * 切换商店标签页
-   * @param {'items'|'cat'|'ski'} tab 道具 / 角色 / 雪橇
+   * @param {'items'|'cat'|'ski'|'map'} tab 道具 / 角色 / 雪橇 / 地图
    */
   setShopTab(tab) {
     this.shopTab = tab;
+    this.game.previewSpin = tab !== 'map';
     this.shopLayer.invalidate();
   }
 
-  /** 商店：圆角抽屉 + 顶部一栏（金币、标题、关闭）+ 三个标签页，下面的内容可以滚动 */
+  /** 商店：圆角抽屉 + 顶部一栏（金币、钻石、标题、关闭）+ 四个标签页 */
   paintShop() {
     const L = this.shopLayer;
     const c = L.ctx;
     const st = this.kit.size;
     const W = st.W, sh = L.h;
 
-    // 抽屉底：只有上面两个角是圆的
     c.beginPath();
     c.moveTo(0, 26);
     c.arcTo(0, 0, 24, 0, 24);
@@ -678,35 +679,60 @@ export class UI {
     bg.addColorStop(1, '#3c66a6');
     c.fillStyle = bg;
     c.fill();
-    c.beginPath(); // 顶边一道深色描边
+    c.beginPath();
     c.moveTo(24, 2);
     c.lineTo(W - 24, 2);
     c.strokeStyle = '#2a4f86';
     c.lineWidth = 4;
     c.stroke();
 
-    // 顶部一栏
-    pill(c, 12, 34, [{ t: 'coin', size: 14 }, { t: 'gap', size: 3 }, { t: 'text', s: coinText(), size: 15 }], { h: 26, padX: 10, padL: 6, align: 'left' });
-    text(c, '商店', W / 2, 34, { size: 24 });
+    // 顶部一栏：金币 + 钻石（点击打开充值）+ 标题 + 关闭
+    const cw1 = pill(c, 12, 34, [{ t: 'coin', size: 13 }, { t: 'gap', size: 3 }, { t: 'text', s: coinText(), size: 13 }], { h: 25, padX: 8, padL: 6, align: 'left' });
+    const dw1 = pill(c, 12 + cw1 + 6, 34, [
+      { t: 'diamond', size: 13 }, { t: 'gap', size: 3 },
+      { t: 'text', s: diamondText(), size: 13, color: '#80e8ff' },
+      { t: 'gap', size: 3 }, { t: 'text', s: '+', size: 13, color: '#ffe082' },
+    ], { h: 25, padX: 8, padL: 6, align: 'left' });
+    L.hot(12 + cw1 + 4, 18, dw1 + 6, 32, tap(() => this.openRecharge()));
+    text(c, '商店', W / 2 + 30, 34, { size: 22 });
     roundButton(c, W - 30, 32, 18, '✕', { size: 16 });
     L.hot(W - 48, 14, 36, 36, tap(() => this.closeShop()));
 
-    // 标签页
-    const tabs = [['items', '道具'], ['cat', '角色'], ['ski', '雪橇外观']];
-    const tabW = (W - 24 - 12) / 3;
+    // 四个标签页：道具 / 角色 / 雪橇 / 地图
+    const tabs = [['items', '道具'], ['cat', '角色'], ['ski', '雪橇'], ['map', '雪场地图']];
+    const tabW = (W - 24 - 18) / 4;
     tabs.forEach(([id, label], i) => {
       const x = 12 + i * (tabW + 6);
       const on = this.shopTab === id;
       box(c, x, 62, tabW, 36, 12, on ? '#ffffff' : 'rgba(0, 0, 0, .2)');
-      text(c, label, x + tabW / 2, 81, { size: 15, outline: false, color: on ? '#1b4a80' : '#cfe0ff' });
+      text(c, label, x + tabW / 2, 81, { size: 13, outline: false, color: on ? '#1b4a80' : '#cfe0ff' });
       L.hot(x, 62, tabW, 36, tap(() => this.setShopTab(id)));
     });
 
-    // 下面的内容
-    const top = 108;
     const vw = W - 24;
-    const kind = this.shopTab; // 'items'（道具）| 'cat'（角色）| 'ski'（雪橇）
-    const contentH = kind === 'items' ? ITEM_KEYS.length * 82 - 8 : Math.ceil((kind === 'cat' ? CAT_SKINS : SKI_SKINS).length / 3) * 148 + 40;
+    const kind = this.shopTab;
+    let top = 106;
+    // 角色 / 雪橇标签页：固定展示当前预览/装备款的技能说明条
+    if (kind === 'cat' || kind === 'ski') {
+      const list = kind === 'cat' ? CAT_SKINS : SKI_SKINS;
+      const focusId = this.preview && this.preview.kind === kind ? this.preview.id : save.equipped[kind];
+      const item = list.find((x) => x.id === focusId) || list[0];
+      box(c, 12, top, vw, 34, 10, 'rgba(13, 30, 62, .48)', { border: 1.5, borderColor: item.skill ? 'rgba(255, 224, 130, .65)' : 'rgba(255,255,255,.2)' });
+      if (item.skill) {
+        const msg = `${item.name} · ⚡${item.skill}：${item.skillDesc}`;
+        const fs = Math.min(11, Math.max(9, Math.floor((11 * (vw - 18)) / Math.max(1, measure(c, msg, 11)))));
+        text(c, msg, W / 2, top + 17, { size: fs, outline: false, weight: 800, color: '#ffe57f' });
+      } else {
+        text(c, `${item.name} · 经典款（无额外被动技能）`, W / 2, top + 17, { size: 11, outline: false, weight: 700, color: '#cfe0ff' });
+      }
+      top += 42;
+    }
+
+    const contentH = kind === 'items'
+      ? ITEM_KEYS.length * 82 - 8
+      : kind === 'map'
+        ? Math.ceil(MAP_SKINS.length / 2) * 116 + 40
+        : Math.ceil((kind === 'cat' ? CAT_SKINS : SKI_SKINS).length / 3) * 160 + 44;
     const sc = L.scroll('body', 12, top, vw, sh - top, contentH);
     c.save();
     c.beginPath();
@@ -714,6 +740,7 @@ export class UI {
     c.clip();
     c.translate(12, top - sc.offset);
     if (kind === 'items') this.paintShopItems(c, L, vw);
+    else if (kind === 'map') this.paintShopMaps(c, L, vw);
     else this.paintShopSkins(c, L, vw, kind);
     c.restore();
     L.endScroll();
@@ -729,7 +756,7 @@ export class UI {
       emoji(c, it.icon, 37, y + 37, 32);
       text(c, it.name, 74, y + 22, { size: 17, outline: false, color: '#1b3b66', align: 'left' });
       text(c, it.desc, 74, y + 41, { size: 12, outline: false, weight: 700, color: '#5a7290', align: 'left' });
-      text(c, `拥有 ×${save.items[k]}`, 74, y + 58, { size: 12, outline: false, weight: 700, color: '#2e7d32', align: 'left' });
+      text(c, `拥有 ${save.infiniteItems ? '∞' : '×' + save.items[k]}`, 74, y + 58, { size: 12, outline: false, weight: 700, color: '#2e7d32', align: 'left' });
       // 购买按钮
       const bw = 36 + measure(c, String(it.price), 16);
       const bx = w - 10 - bw, by = y + 17;
@@ -744,14 +771,101 @@ export class UI {
     });
   }
 
+  /** 雪场地图标签页：两列精致风景卡，首次点击实时切换上方 3D 雪场预览，再点购买/装备并适配全 1000 关 */
+  paintShopMaps(c, L, w) {
+    const gap = 8, cw = (w - gap) / 2, ch = 108;
+    MAP_SKINS.forEach((m, i) => {
+      const x = (i % 2) * (cw + gap), y = Math.floor(i / 2) * (ch + gap);
+      const owned = save.owned.map.includes(m.id);
+      const equipped = save.equipped.map === m.id;
+      const previewing = this.preview && this.preview.kind === 'map' && this.preview.id === m.id;
+
+      // 主题风景卡片底 + 渐变顶栏
+      box(c, x, y, cw, ch, 16, '#ffffff', equipped || previewing ? { border: 3, borderColor: equipped ? '#00c853' : '#ffb300' } : {});
+      c.save();
+      roundRect(c, x + 2, y + 2, cw - 4, 52, 14);
+      c.clip();
+      c.fillStyle = diagOf(c, m.card, x, y, cw, 54);
+      c.fillRect(x, y, cw, 54);
+      c.restore();
+      emoji(c, m.icon, x + 26, y + 28, 28);
+      text(c, m.name, x + 46, y + 22, { size: 15, outline: false, shadow: 1, align: 'left' });
+      text(c, m.desc || '', x + 46, y + 40, { size: 10, outline: false, weight: 700, color: 'rgba(255,255,255,.92)', align: 'left' });
+
+      // 底部按钮标签
+      let items, bg, color;
+      if (equipped) {
+        items = [{ t: 'text', s: '当前雪场', size: 12 }];
+        bg = '#00c853';
+        color = '#ffffff';
+      } else if (owned) {
+        items = [{ t: 'text', s: '点击切换', size: 12 }];
+        bg = '#e3f2fd';
+        color = '#1b4a80';
+      } else if (m.diamondPrice) {
+        items = [{ t: 'diamond', size: 13 }, { t: 'gap', size: 3 }, { t: 'text', s: String(m.diamondPrice), size: 12 }];
+        bg = '#e1f5fe';
+        color = canAffordDiamond(m.diamondPrice) ? '#0277bd' : '#90a4ae';
+      } else {
+        items = [{ t: 'coin', size: 13 }, { t: 'gap', size: 3 }, { t: 'text', s: String(m.price), size: 12 }];
+        bg = '#fff3c4';
+        color = canAfford(m.price) ? '#8a4b00' : '#b0bec5';
+      }
+      const tw = Math.max(82, rowWidth(c, items) + 20);
+      box(c, x + cw / 2 - tw / 2, y + 68, tw, 26, 13, bg);
+      row(c, items.map((it) => (it.t === 'text' ? { ...it, color } : it)), x + cw / 2, y + 81);
+      L.hot(x, y, cw, ch, tap(() => this.onMapSkin(m.id)));
+    });
+    text(c, '点击地图可在上方实时预览 3D 雪山与弹簧；装备后适配全部 1~1000 关', w / 2, Math.ceil(MAP_SKINS.length / 2) * (ch + gap) + 14, {
+      size: 11, outline: false, weight: 700, color: '#cfe0ff',
+    });
+  }
+
+  /** 点击雪场地图：首次实时预览，再次购买或装备 */
+  onMapSkin(id) {
+    const m = getMapSkin(id);
+    const owned = save.owned.map.includes(id);
+    const isPreviewing = this.preview && this.preview.kind === 'map' && this.preview.id === id;
+    const equip = () => {
+      if (!save.owned.map.includes(id)) save.owned.map.push(id);
+      save.equipped.map = id;
+      persist();
+      this.preview = null;
+      this.game.applyMap(id);
+      sfx.buy();
+      this.hud.toast(`已切换雪场：${m.name}`, 'good');
+    };
+    if (owned) {
+      equip();
+    } else if (!isPreviewing) {
+      this.preview = { kind: 'map', id };
+      this.game.applyMap(id);
+      this.hud.toast(`预览：${m.name}（再点一次购买）`, 'gold');
+    } else if (m.diamondPrice) {
+      if (spendDiamond(m.diamondPrice)) equip();
+      else {
+        sfx.error();
+        this.shake(this.shopLayer);
+        this.hud.toast('钻石不足，可点击充值获取', 'bad');
+        this.openRecharge();
+      }
+    } else if (spend(m.price)) {
+      equip();
+    } else {
+      sfx.error();
+      this.shake(this.shopLayer);
+    }
+    this.shopLayer.invalidate();
+  }
+
   /**
-   * 角色 / 雪橇标签页：三列的小卡片
+   * 角色 / 雪橇标签页：三列卡片（含专属技能角标与金币/钻石双币定价）
    * @param {'cat'|'ski'} kind
    */
   paintShopSkins(c, L, w, kind) {
     const skins = kind === 'cat' ? CAT_SKINS : SKI_SKINS;
     const stars = totalStars();
-    const gap = 8, cw = (w - gap * 2) / 3, ch = 140;
+    const gap = 8, cw = (w - gap * 2) / 3, ch = 152;
     skins.forEach((s, i) => {
       const x = (i % 3) * (cw + gap), y = Math.floor(i / 3) * (ch + gap);
       const owned = save.owned[kind].includes(s.id);
@@ -759,10 +873,22 @@ export class UI {
       const previewing = this.preview && this.preview.kind === kind && this.preview.id === s.id;
       // 白卡片；使用中 / 预览中时描一圈彩色边
       box(c, x, y, cw, ch, 16, '#ffffff', equipped || previewing ? { border: 3, borderColor: equipped ? '#00c853' : '#ffb300' } : {});
-      if (kind === 'cat') swatch(c, this.game.thumbCached(s.id), x + (cw - 66) / 2, y + 10, 66);
-      else skiSwatch(c, x + cw / 2, y + 43, 58, s);
-      text(c, s.name, x + cw / 2, y + 92, { size: 13, outline: false, color: '#1b3b66' });
-      // 底部的小标签：使用中 / 点击装备 / 星星解锁 / 价格
+      if (kind === 'cat') swatch(c, this.game.thumbCached(s.id), x + (cw - 62) / 2, y + 8, 62);
+      else skiSwatch(c, x + cw / 2, y + 39, 54, s);
+      text(c, s.name, x + cw / 2, y + 82, { size: 12, outline: false, color: '#1b3b66' });
+
+      // 技能短标签
+      if (s.skillShort) {
+        const badgeBg = s.diamondPrice ? '#ede7f6' : '#e8f5e9';
+        const badgeCol = s.diamondPrice ? '#5e35b1' : '#2e7d32';
+        const sw = Math.min(cw - 10, measure(c, `⚡${s.skillShort}`, 9) + 12);
+        box(c, x + cw / 2 - sw / 2, y + 93, sw, 17, 8, badgeBg);
+        text(c, `⚡${s.skillShort}`, x + cw / 2, y + 102, { size: 9, outline: false, weight: 800, color: badgeCol });
+      } else {
+        text(c, '经典基础款', x + cw / 2, y + 102, { size: 9, outline: false, weight: 700, color: '#90a4ae' });
+      }
+
+      // 底部的小标签：使用中 / 点击装备 / 星星解锁 / 钻石价 / 金币价
       let items, bg, color;
       if (equipped) {
         items = [{ t: 'text', s: '使用中', size: 12 }];
@@ -774,20 +900,24 @@ export class UI {
         color = '#1b4a80';
       } else if (s.needStars) {
         const ok = stars >= s.needStars;
-        items = [{ t: 'text', s: '★', size: 15, color: '#ffca28' }, { t: 'text', s: `${s.needStars} 解锁`, size: 12 }];
+        items = [{ t: 'text', s: '★', size: 14, color: '#ffca28' }, { t: 'text', s: `${s.needStars} 解锁`, size: 11 }];
         bg = ok ? '#fff3c4' : '#eceff1';
         color = ok ? '#b26a00' : '#78909c';
+      } else if (s.diamondPrice) {
+        items = [{ t: 'diamond', size: 12 }, { t: 'gap', size: 2 }, { t: 'text', s: String(s.diamondPrice), size: 12 }];
+        bg = '#e1f5fe';
+        color = canAffordDiamond(s.diamondPrice) ? '#0277bd' : '#90a4ae';
       } else {
         items = [{ t: 'coin', size: 12 }, { t: 'gap', size: 2 }, { t: 'text', s: String(s.price), size: 12 }];
         bg = '#fff3c4';
         color = canAfford(s.price) ? '#8a4b00' : '#b0bec5';
       }
       const tw = rowWidth(c, items) + 16;
-      box(c, x + cw / 2 - tw / 2, y + 106, tw, 20, 10, bg);
-      row(c, items.map((it) => (it.t === 'text' ? { ...it, color } : it)), x + cw / 2, y + 116);
+      box(c, x + cw / 2 - tw / 2, y + 118, tw, 22, 11, bg);
+      row(c, items.map((it) => (it.t === 'text' ? { ...it, color } : it)), x + cw / 2, y + 129);
       L.hot(x, y, cw, ch, tap(() => this.onSkin(kind, s.id)));
     });
-    text(c, `点击${kind === 'cat' ? '角色' : '雪橇'}可在上方预览；再点一次购买或装备`, w / 2, Math.ceil(skins.length / 3) * 148 + 16, { size: 12, outline: false, weight: 700, color: '#cfe0ff' });
+    text(c, `点击${kind === 'cat' ? '角色' : '雪橇'}可在上方预览外观与技能；再点一次购买或装备`, w / 2, Math.ceil(skins.length / 3) * (ch + gap) + 14, { size: 11, outline: false, weight: 700, color: '#cfe0ff' });
   }
 
   /**
@@ -806,6 +936,7 @@ export class UI {
       this.preview = null;
       this.game.rebuildCat();
       sfx.buy();
+      if (s.skill) this.hud.toast(`已装备 ${s.name} · ${s.skill}`, 'gold');
     };
     if (owned) {
       // 已拥有：直接装备
@@ -824,6 +955,14 @@ export class UI {
       else {
         sfx.error();
         this.hud.toast(`还需要 ${s.needStars - totalStars()} 颗星`, 'bad');
+      }
+    } else if (s.diamondPrice) {
+      if (spendDiamond(s.diamondPrice)) obtain();
+      else {
+        sfx.error();
+        this.shake(this.shopLayer);
+        this.hud.toast('钻石不足，可点击充值获取', 'bad');
+        this.openRecharge();
       }
     } else if (spend(s.price)) {
       obtain();
@@ -950,7 +1089,13 @@ export class UI {
 
   /** 打开设置 */
   openSettings() {
-    const m = this.openModal((c, cw, L) => paintSettings(this, c, cw, L, () => m.repaint()));
+    const m = this.openModal((c, cw, L) => paintSettings(this, c, cw, L, () => m.repaint()), true);
+    return m;
+  }
+
+  /** 打开钻石充值弹窗 */
+  openRecharge() {
+    const m = this.openModal((c, cw, L) => paintRecharge(this, c, cw, L, () => m.repaint()), true);
     return m;
   }
 
@@ -976,8 +1121,9 @@ export class UI {
   resetProgress() {
     resetSave();
     setEnabled(save.sound);
+    setBgmEnabled(save.bgm);
     this.closeAll();
-    this.game.loadLevel(save.current);
+    this.game.loadLevel(save.current, save.equipped.map);
     this.toHub();
   }
 
@@ -1004,12 +1150,24 @@ export class UI {
       this.hud.toast('这个口令已经兑换过啦', 'gold');
       return;
     }
-    if (def.type === 'infinite') save.infinite = true;
+    if (def.type === 'infinite') {
+      save.infinite = true;
+    } else if (def.type === 'vip') {
+      save.infiniteDiamonds = true;
+      save.infiniteItems = true;
+      save.unlocked = LEVEL_COUNT;
+    } else if (def.type === 'all') {
+      save.infinite = true;
+      save.infiniteDiamonds = true;
+      save.infiniteItems = true;
+      save.unlocked = LEVEL_COUNT;
+    }
     save.redeemed.push(code);
     persist();
     sfx.reward();
     this.hud.toast(def.msg, 'gold');
     this.refreshCoins();
+    if (this.levelsLayer.visible) this.levelsLayer.invalidate();
   }
 
   // -----------------------------------------------------------
@@ -1061,9 +1219,13 @@ export class UI {
         }
         y += 54 + 10;
       }
-      // 三行数据
-      const pickups = r.perfectCount ? `金币 ×${r.coinCount} · 完美落地 ×${r.perfectCount}` : `金币 ×${r.coinCount}`;
-      const rows = [['滑行距离', `${r.dist} / ${r.total} 米`], ['奖励', pickups], ['小鱼干', `${r.fishCount} / 3`]];
+      // 数据汇总（含特技、旗门与最高连击展示）
+      const extra = [];
+      if (r.perfectCount) extra.push(`完美落地 ×${r.perfectCount}`);
+      if (r.trickCount) extra.push(`炫技 ×${r.trickCount}`);
+      if (r.gateCount) extra.push(`旗门 ×${r.gateCount}`);
+      const pickups = extra.length ? `金币 ×${r.coinCount} · ${extra.join(' · ')}` : `金币 ×${r.coinCount}`;
+      const rows = [['滑行距离', `${r.dist} / ${r.total} 米`], ['表现', pickups], ['小鱼干', `${r.fishCount} / 3${r.maxCombo > 1 ? ` · 最高连击 ×${r.maxCombo}` : ''}`]];
       box(c, 0, y, cw, 97, 14, 'rgba(0, 0, 0, .18)');
       rows.forEach(([a, b], i) => {
         const ry = y + 12 + 14 + i * 27;

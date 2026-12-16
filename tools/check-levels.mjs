@@ -349,8 +349,8 @@ function main(options) {
   console.log(`关号 推荐级 目标 评分(与目标差) 实测(与目标差) | 通关率：${BOTS.join(' / ')} / 收集者通关且三鱼`);
   for (let id = from; id <= to; id++) {
     const level = getLevel(id), track = buildTrackData(level);
-    const chapter = Math.floor((id - 1) / PER_CHAPTER);
-    const name = `${chapter + 1} ${CHAPTERS[chapter].name}`;
+    const band = Math.floor((id - 1) / 100);
+    const name = `${band * 100 + 1}~${Math.min(LEVEL_COUNT, (band + 1) * 100)}关`;
     if (!chapters.has(name)) chapters.set(name, summary());
     const group = summary(), groups = [group, chapters.get(name), total];
     const recommended = recommendedLevel(id);

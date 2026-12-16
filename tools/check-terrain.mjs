@@ -83,6 +83,19 @@ function checkSpecials() {
     assert.ok(run.airborne && run.h > 1 && run.vy > 0);
     assert.equal(events.filter((event) => event.type === 'jump').length, 1);
   }
+  // 验证主动起跳、旗门连击与空中特技落地加速
+  const park = fixture('bridge');
+  park.gates.push({ s: 18, d: 3, w: 5, color: 0xe53935, passed: false });
+  const gateEv = [];
+  let jumped = false;
+  while (!park.ended && park.s < 28 && park.t < 20) {
+    const jump = !jumped && park.s > 20;
+    if (jump) jumped = true;
+    stepRun(park, { steer: 0, jump, trick: park.airborne ? 1 : 0 }, dt, gateEv);
+  }
+  assert.equal(park.gateCount, 1, '旗门穿越未计数');
+  assert.ok(gateEv.some((e) => e.type === 'ollie'), '主动起跳未触发');
+
   const chase = getLevel(LEVEL_COUNT);
   const slow = createRun(buildTrackData(chase), chase, stock, {});
   launch(slow, 0.6, 0, SLING.startS, 0);
@@ -128,7 +141,7 @@ function checkProfiles() {
       assert.ok(first.airborne, '教学关需要飞跃终点');
     }
   }
-  assert.equal(types.size, 15);
+  assert.equal(types.size, 17);
   console.log(`${LEVEL_COUNT} 关，${types.size} 种地形，单关最大连续爬升 ${min.toFixed(1)}～${max.toFixed(1)} 米，上坡里程占比 ${(100 * rising / total).toFixed(1)}%。`);
 }
 

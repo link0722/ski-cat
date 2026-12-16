@@ -6,8 +6,61 @@
 import * as THREE from '../../vendor/three.module.min.js';
 import { platform } from '../platform/index.js';
 
-/** 材质缓存：同色材质只创建一次，节省内存 */
+/** 材质与贴图缓存：同色材质/雪板贴图/雪道贴图只创建一次，防止显存泄漏 */
 const matCache = new Map();
+const skiTexCache = new Map();
+const trackTexCache = new Map();
+const dotTexCache = new Map();
+
+/**
+ * 合并多个带局部矩阵的 BufferGeometry 为单个几何体（减少 InstancedMesh 的 Draw Call）
+ * @param {Array<{geo:THREE.BufferGeometry, matrix?:THREE.Matrix4}>} list
+ * @returns {THREE.BufferGeometry}
+ */
+export function mergeGeos(list) {
+  let totalVerts = 0;
+  let totalIdx = 0;
+  const prepared = list.map(({ geo, matrix }) => {
+    const g = geo.index ? geo : geo.clone();
+    const pos = g.attributes.position;
+    const count = pos.count;
+    const idx = g.index ? g.index.array : null;
+    const iCount = idx ? idx.length : count;
+    totalVerts += count;
+    totalIdx += iCount;
+    return { g, matrix, count, idx, iCount, owned: g !== geo };
+  });
+  const positions = new Float32Array(totalVerts * 3);
+  const indices = new Uint32Array(totalIdx);
+  const v = new THREE.Vector3();
+  let vOff = 0, iOff = 0;
+  for (const item of prepared) {
+    const pos = item.g.attributes.position;
+    for (let k = 0; k < item.count; k++) {
+      v.fromBufferAttribute(pos, k);
+      if (item.matrix) v.applyMatrix4(item.matrix);
+      const o = (vOff + k) * 3;
+      positions[o] = v.x;
+      positions[o + 1] = v.y;
+      positions[o + 2] = v.z;
+    }
+    if (item.idx) {
+      for (let k = 0; k < item.iCount; k++) indices[iOff + k] = item.idx[k] + vOff;
+    } else {
+      for (let k = 0; k < item.count; k++) indices[iOff + k] = vOff + k;
+    }
+    vOff += item.count;
+    iOff += item.iCount;
+    if (item.owned) item.g.dispose();
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  out.setIndex(new THREE.BufferAttribute(indices, 1));
+  out.computeVertexNormals();
+  // 释放源临时几何体
+  for (const { geo } of list) geo.dispose();
+  return out;
+}
 
 /**
  * 获取一个平面着色（低多边形风格）的 Lambert 材质
@@ -39,6 +92,7 @@ function mk(geo, mat, pos = [0, 0, 0], scale = [1, 1, 1]) {
  * @param {object} skin 雪板外观配置（config.SKI_SKINS 的一项）
  */
 function skiTexture(skin) {
+  if (skiTexCache.has(skin.id)) return skiTexCache.get(skin.id);
   const c = platform.createCanvas();
   c.width = 32;
   c.height = 256;
@@ -110,9 +164,120 @@ function skiTexture(skin) {
     g.fillRect(0, 0, 32, 256);
     g.fillStyle = '#e65100';
     for (let y = 30; y < 256; y += 60) g.fillRect(14, y, 4, 20);
+  } else if (skin.pattern === 'bamboo') {
+    const grd = g.createLinearGradient(0, 0, 32, 0);
+    grd.addColorStop(0, '#2e7d32');
+    grd.addColorStop(0.45, '#66bb6a');
+    grd.addColorStop(1, '#2e7d32');
+    g.fillStyle = grd;
+    g.fillRect(0, 0, 32, 256);
+    for (let y = 24; y < 256; y += 44) {
+      g.fillStyle = '#1b5e20';
+      g.fillRect(0, y, 32, 4);
+      g.fillStyle = '#a5d6a7';
+      g.fillRect(0, y + 4, 32, 2);
+    }
+    g.fillStyle = '#e8f5e9';
+    for (let y = 10; y < 246; y += 44) {
+      g.beginPath();
+      g.ellipse(16, y + 12, 5, 2, 0.5, 0, Math.PI * 2);
+      g.fill();
+    }
+  } else if (skin.pattern === 'sakura') {
+    const grd = g.createLinearGradient(0, 0, 0, 256);
+    grd.addColorStop(0, '#fff4f8');
+    grd.addColorStop(0.5, '#ffd4e5');
+    grd.addColorStop(1, '#f48fb1');
+    g.fillStyle = grd;
+    g.fillRect(0, 0, 32, 256);
+    for (let k = 0; k < 7; k++) {
+      const cx = k % 2 === 0 ? 11 : 21;
+      const cy = 18 + k * 35;
+      g.fillStyle = '#ec407a';
+      for (let p = 0; p < 5; p++) {
+        const a = (p * Math.PI * 2) / 5;
+        g.beginPath();
+        g.arc(cx + Math.cos(a) * 4, cy + Math.sin(a) * 4, 2.6, 0, Math.PI * 2);
+        g.fill();
+      }
+      g.fillStyle = '#fff59d';
+      g.beginPath();
+      g.arc(cx, cy, 2, 0, Math.PI * 2);
+      g.fill();
+    }
+  } else if (skin.pattern === 'cyber') {
+    g.fillStyle = '#0d1424';
+    g.fillRect(0, 0, 32, 256);
+    g.fillStyle = '#00e5ff';
+    g.fillRect(14, 0, 4, 256);
+    g.fillStyle = '#ff17a8';
+    g.fillRect(3, 0, 2, 256);
+    g.fillRect(27, 0, 2, 256);
+    g.strokeStyle = '#00e5ff';
+    g.lineWidth = 1.6;
+    for (let y = 16; y < 250; y += 32) {
+      g.beginPath();
+      g.moveTo(5, y);
+      g.lineTo(14, y + 8);
+      g.moveTo(27, y + 16);
+      g.lineTo(18, y + 24);
+      g.stroke();
+    }
+  } else if (skin.pattern === 'magma') {
+    g.fillStyle = '#1f1414';
+    g.fillRect(0, 0, 32, 256);
+    g.strokeStyle = '#ff5722';
+    g.lineWidth = 3.2;
+    g.beginPath();
+    for (let y = 0; y <= 256; y += 22) {
+      const x = 16 + Math.sin(y * 0.08) * 9;
+      if (y === 0) g.moveTo(x, y);
+      else g.lineTo(x, y);
+    }
+    g.stroke();
+    g.strokeStyle = '#ffca28';
+    g.lineWidth = 1.4;
+    g.stroke();
+    g.fillStyle = '#ff7043';
+    for (let y = 14; y < 250; y += 36) {
+      g.fillRect(4, y, 6, 3);
+      g.fillRect(22, y + 16, 6, 3);
+    }
+  } else if (skin.pattern === 'aurora') {
+    const grd = g.createLinearGradient(0, 0, 0, 256);
+    grd.addColorStop(0, '#071b33');
+    grd.addColorStop(0.32, '#00bfa5');
+    grd.addColorStop(0.62, '#40c4ff');
+    grd.addColorStop(0.88, '#7c4dff');
+    grd.addColorStop(1, '#0c1d3d');
+    g.fillStyle = grd;
+    g.fillRect(0, 0, 32, 256);
+    g.fillStyle = 'rgba(255,255,255,0.85)';
+    for (let k = 0; k < 14; k++) {
+      g.fillRect((k * 19 + 5) % 28 + 2, (k * 37 + 9) % 244 + 4, 2, 2);
+    }
+  } else if (skin.pattern === 'dragon') {
+    const grd = g.createLinearGradient(0, 0, 0, 256);
+    grd.addColorStop(0, '#06283d');
+    grd.addColorStop(0.5, '#0e5a7a');
+    grd.addColorStop(1, '#06283d');
+    g.fillStyle = grd;
+    g.fillRect(0, 0, 32, 256);
+    g.strokeStyle = '#ffd54f';
+    g.lineWidth = 1.6;
+    for (let y = 10; y < 252; y += 16) {
+      for (const ox of [8, 24]) {
+        g.beginPath();
+        g.arc(ox, y, 7, 0.15 * Math.PI, 0.85 * Math.PI);
+        g.stroke();
+      }
+    }
+    g.fillStyle = '#80f4ff';
+    g.fillRect(15, 0, 2, 256);
   }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
+  skiTexCache.set(skin.id, tex);
   return tex;
 }
 
@@ -138,8 +303,34 @@ export const SLED = {
  */
 function createSled(skin) {
   const group = new THREE.Group();
-  const steel = flatMat(0xb0bec5);
-  const wood = flatMat(0x6d4c41);
+  const pat = skin.pattern;
+  const runnerMap = {
+    bamboo: 0x6d4c41,
+    sakura: 0xf48fb1,
+    gold: 0xffca28,
+    rainbow: 0xffe082,
+    ice: 0x80deea,
+    cyber: 0x00e5ff,
+    magma: 0xff6d00,
+    aurora: 0x64ffda,
+    dragon: 0xffd54f,
+  };
+  const woodMap = {
+    bamboo: 0x2e7d32,
+    sakura: 0xf8bbd0,
+    gold: 0xd48a00,
+    ice: 0x4dd0e1,
+    cyber: 0x1a233a,
+    magma: 0x3e2723,
+    aurora: 0x2c3e66,
+    dragon: 0x0b3d5c,
+  };
+  const glowRunner = pat === 'cyber' || pat === 'magma' || pat === 'aurora' || pat === 'dragon' || pat === 'ice' || pat === 'gold';
+  const rCol = runnerMap[pat] ?? 0xb0bec5;
+  const steel = glowRunner
+    ? new THREE.MeshLambertMaterial({ color: rCol, emissive: rCol, emissiveIntensity: pat === 'cyber' || pat === 'magma' ? 0.55 : 0.3, flatShading: true })
+    : flatMat(rCol);
+  const wood = flatMat(woodMap[pat] ?? 0x6d4c41);
 
   // —— 滑刀：一根细长的方条，前端（-z）翘起来 ——
   for (const side of [-1, 1]) {
@@ -156,10 +347,22 @@ function createSled(skin) {
   for (const z of [-0.42, -0.08, 0.3]) group.add(mk(new THREE.BoxGeometry(0.4, 0.035, 0.05), wood, [0, 0.045, z]));
 
   // —— 板面：三根木条并排，图案用的是雪板外观的贴图 ——
-  const extra = skin.pattern === 'gold' || skin.pattern === 'ice' ? { emissive: skin.color, emissiveIntensity: 0.25 } : {};
+  const glowPlank = pat === 'gold' || pat === 'ice' || pat === 'cyber' || pat === 'magma' || pat === 'aurora' || pat === 'dragon' || pat === 'rainbow';
+  const extra = glowPlank ? { emissive: skin.color, emissiveIntensity: pat === 'cyber' || pat === 'magma' || pat === 'aurora' ? 0.32 : 0.22 } : {};
   const plankMat = new THREE.MeshLambertMaterial({ map: skiTexture(skin), ...extra });
   const plankGeo = new THREE.BoxGeometry(0.085, 0.025, 0.98);
   for (const x of [-0.095, 0, 0.095]) group.add(mk(plankGeo, plankMat, [x, SLED.deckY - 0.0125, -0.05]));
+
+  // —— 高阶钻石雪橇专属尾翼/光刃装饰（极低面数，辨识度极强） ——
+  if (pat === 'cyber' || pat === 'magma' || pat === 'aurora' || pat === 'dragon') {
+    const finGeo = new THREE.BoxGeometry(0.028, 0.11, 0.22);
+    for (const side of [-1, 1]) {
+      const fin = mk(finGeo, steel, [side * 0.175, SLED.deckY + 0.045, 0.35]);
+      fin.rotation.x = -0.35;
+      fin.rotation.z = side * -0.18;
+      group.add(fin);
+    }
+  }
 
   // —— 脚垫：两块深色橡胶垫，靴子踩在上面 ——
   for (const x of [-0.15, 0.15]) group.add(mk(new THREE.BoxGeometry(0.16, 0.02, 0.3), flatMat(0x263238), [x, SLED.padY - 0.01, 0.02]));
@@ -1003,40 +1206,173 @@ function themeOf(theme) {
 }
 
 /**
- * 树的部件：默认是松树（树干 + 三层树冠 + 积雪）；
- * 章节主题可以换树冠颜色（樱花、竹林、秋叶…），或者整个换成大蘑菇（香菇仔之巅）
+ * 树的部件：按章节主题生态差异化建模，并用 mergeGeos 合批同材质部件降低 Draw Call：
+ *   pine(积雪松树) / crystal(极地冰晶柱) / canyon(峡谷红岩柱) / sakura(樱花树) /
+ *   candy(棒棒糖树) / basalt(火山玄武岩柱) / mushroom(发光巨蘑菇)
  * @param {boolean|object} theme 夜间布尔值，或章节配置（config.CHAPTERS 的一项）
  */
 export function treeParts(theme) {
   const th = themeOf(theme);
-  if (th.tree === 'mushroom') return mushroomTreeParts();
+  const style = th.tree || 'pine';
+  if (style === 'mushroom') return mushroomTreeParts();
+  if (style === 'crystal') return crystalTreeParts(th);
+  if (style === 'canyon') return canyonTreeParts(th);
+  if (style === 'sakura') return sakuraTreeParts(th);
+  if (style === 'candy') return candyTreeParts(th);
+  if (style === 'basalt') return basaltTreeParts(th);
   const green = th.leaf ? th.leaf[0] : th.night ? 0x1f5f4a : 0x2e8b57;
   const green2 = th.leaf ? th.leaf[1] : th.night ? 0x2a7058 : 0x3aa66a;
   return [
     { geo: new THREE.CylinderGeometry(0.18, 0.24, 1.2, 6), mat: flatMat(0x8d5a3b), matrix: T(0, 0.6, 0) },
-    { geo: new THREE.ConeGeometry(1.25, 1.7, 7), mat: flatMat(green), matrix: T(0, 1.7, 0) },
+    {
+      geo: mergeGeos([
+        { geo: new THREE.ConeGeometry(1.25, 1.7, 7), matrix: T(0, 1.7, 0) },
+        { geo: new THREE.ConeGeometry(0.72, 1.3, 7), matrix: T(0, 3.4, 0) },
+      ]),
+      mat: flatMat(green),
+    },
     { geo: new THREE.ConeGeometry(1.0, 1.5, 7), mat: flatMat(green2), matrix: T(0, 2.6, 0) },
-    { geo: new THREE.ConeGeometry(0.72, 1.3, 7), mat: flatMat(green), matrix: T(0, 3.4, 0) },
     { geo: new THREE.ConeGeometry(0.34, 0.5, 7), mat: flatMat(0xffffff), matrix: T(0, 3.85, 0) },
   ];
 }
 
-/** 大蘑菇（代替松树）：米白菌柄 + 紫红伞盖 + 白色斑点 + 盖顶积雪 */
-function mushroomTreeParts() {
-  const cap = new THREE.SphereGeometry(1.45, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2);
-  const spot = new THREE.SphereGeometry(0.2, 6, 4);
-  const parts = [
-    { geo: new THREE.CylinderGeometry(0.36, 0.5, 2.3, 8), mat: flatMat(0xfff3e0), matrix: T(0, 1.15, 0) },
-    { geo: new THREE.CylinderGeometry(1.38, 1.1, 0.22, 10), mat: flatMat(0xf3dfc8), matrix: T(0, 2.25, 0) },
-    { geo: cap, mat: flatMat(0xb0418f), matrix: T(0, 2.3, 0, 1, 0.72, 1) },
-    { geo: new THREE.SphereGeometry(0.55, 8, 4, 0, Math.PI * 2, 0, Math.PI / 2), mat: flatMat(0xffffff), matrix: T(0, 3.25, 0, 1, 0.45, 1) },
+/** 极地冰晶簇（冰湖 / 极光冰原）：2 个 Draw Call */
+function crystalTreeParts(th) {
+  const mainCol = th.night ? 0x3ec8e8 : 0x72dcf8;
+  const hiCol = th.night ? 0x9cfff8 : 0xdff9ff;
+  return [
+    {
+      geo: mergeGeos([
+        { geo: new THREE.ConeGeometry(0.62, 3.6, 5), matrix: T(0, 1.8, 0) },
+        { geo: new THREE.ConeGeometry(0.45, 2.3, 5), matrix: T(0.55, 1.1, 0.25) },
+        { geo: new THREE.ConeGeometry(0.42, 2.0, 5), matrix: T(-0.48, 0.95, -0.3) },
+      ]),
+      mat: flatMat(mainCol, th.night ? { emissive: 0x166880, emissiveIntensity: 0.45 } : {}),
+    },
+    {
+      geo: mergeGeos([
+        { geo: new THREE.OctahedronGeometry(0.45, 0), matrix: T(0, 3.35, 0, 0.7, 1.2, 0.7) },
+        { geo: new THREE.OctahedronGeometry(0.32, 0), matrix: T(0.55, 2.1, 0.25, 0.7, 1.1, 0.7) },
+      ]),
+      mat: flatMat(hiCol, { emissive: 0x62efff, emissiveIntensity: 0.3 }),
+    },
   ];
-  // 伞盖上的白色斑点：围成一圈，稍微嵌进伞盖表面
+}
+
+/** 跳台峡谷红岩柱与雪松（2 个 Draw Call） */
+function canyonTreeParts(th) {
+  return [
+    {
+      geo: mergeGeos([
+        { geo: new THREE.CylinderGeometry(0.55, 0.9, 2.8, 6), matrix: T(0, 1.4, 0) },
+        { geo: new THREE.CylinderGeometry(0.75, 0.65, 0.85, 6), matrix: T(0.4, 2.9, 0.1) },
+      ]),
+      mat: flatMat(th.rock ?? 0xb86b4b),
+    },
+    {
+      geo: mergeGeos([
+        { geo: new THREE.CylinderGeometry(0.72, 0.76, 0.22, 6), matrix: T(0.4, 3.38, 0.1) },
+        { geo: new THREE.DodecahedronGeometry(0.45, 0), matrix: T(-0.35, 2.8, -0.1, 1.2, 0.4, 1.1) },
+      ]),
+      mat: flatMat(0xf7eee6),
+    },
+  ];
+}
+
+/** 樱花树：深棕枝干 + 蓬松圆润粉红花冠（3 个 Draw Call） */
+function sakuraTreeParts(th) {
+  const p1 = th.leaf ? th.leaf[0] : 0xf06292;
+  const p2 = th.leaf ? th.leaf[1] : 0xf8bbd0;
+  return [
+    {
+      geo: mergeGeos([
+        { geo: new THREE.CylinderGeometry(0.18, 0.28, 1.8, 6), matrix: T(0, 0.9, 0) },
+        { geo: new THREE.CylinderGeometry(0.1, 0.14, 0.9, 5), matrix: T(0.32, 1.75, 0.1) },
+      ]),
+      mat: flatMat(0x5d4037),
+    },
+    {
+      geo: mergeGeos([
+        { geo: new THREE.IcosahedronGeometry(1.05, 0), matrix: T(0, 2.55, 0, 1.15, 0.82, 1.1) },
+        { geo: new THREE.IcosahedronGeometry(0.75, 0), matrix: T(-0.68, 2.25, 0.25) },
+      ]),
+      mat: flatMat(p1),
+    },
+    {
+      geo: mergeGeos([
+        { geo: new THREE.IcosahedronGeometry(0.82, 0), matrix: T(0.62, 2.35, -0.2) },
+        { geo: new THREE.IcosahedronGeometry(0.62, 0), matrix: T(0.1, 3.25, 0.15, 1.1, 0.7, 1.1) },
+      ]),
+      mat: flatMat(p2),
+    },
+  ];
+}
+
+/** 糖果棒棒糖树：奶油棍 + 彩色糖球 + 糖霜环（3 个 Draw Call） */
+function candyTreeParts(th) {
+  const c1 = th.leaf ? th.leaf[0] : 0xba68c8;
+  const c2 = th.leaf ? th.leaf[1] : 0x4fc3f7;
+  return [
+    { geo: new THREE.CylinderGeometry(0.14, 0.16, 2.2, 7), mat: flatMat(0xfff8f0), matrix: T(0, 1.1, 0) },
+    { geo: new THREE.SphereGeometry(1.05, 10, 7), mat: flatMat(c1), matrix: T(0, 2.75, 0, 1, 1, 0.55) },
+    {
+      geo: mergeGeos([
+        { geo: new THREE.TorusGeometry(0.68, 0.15, 6, 12), matrix: T(0, 2.75, 0.36) },
+        { geo: new THREE.TorusGeometry(0.68, 0.15, 6, 12), matrix: T(0, 2.75, -0.36) },
+      ]),
+      mat: flatMat(c2),
+    },
+  ];
+}
+
+/** 火山玄武岩柱群 + 熔岩微光（2 个 Draw Call） */
+function basaltTreeParts() {
+  return [
+    {
+      geo: mergeGeos([
+        { geo: new THREE.CylinderGeometry(0.5, 0.55, 3.3, 6), matrix: T(0, 1.65, 0) },
+        { geo: new THREE.CylinderGeometry(0.45, 0.48, 2.2, 6), matrix: T(0.72, 1.1, 0.28) },
+        { geo: new THREE.CylinderGeometry(0.42, 0.46, 1.6, 6), matrix: T(-0.62, 0.8, -0.32) },
+      ]),
+      mat: flatMat(0x4a3b38),
+    },
+    {
+      geo: mergeGeos([
+        { geo: new THREE.CylinderGeometry(0.46, 0.46, 0.14, 6), matrix: T(0, 3.32, 0) },
+        { geo: new THREE.CylinderGeometry(0.4, 0.4, 0.12, 6), matrix: T(0.72, 2.22, 0.28) },
+      ]),
+      mat: flatMat(0xff6d24, { emissive: 0xff5722, emissiveIntensity: 0.65 }),
+    },
+  ];
+}
+
+/** 大蘑菇（代替松树）：合并全部白斑与雪顶，从 9 个 Draw Call 降为 3 个！ */
+function mushroomTreeParts() {
+  const whitePieces = [
+    { geo: new THREE.SphereGeometry(0.55, 8, 4, 0, Math.PI * 2, 0, Math.PI / 2), matrix: T(0, 3.25, 0, 1, 0.45, 1) },
+  ];
   for (let k = 0; k < 5; k++) {
     const a = (k / 5) * Math.PI * 2;
-    parts.push({ geo: spot, mat: flatMat(0xffffff), matrix: T(Math.cos(a) * 0.95, 2.95, Math.sin(a) * 0.95, 1, 0.5, 1) });
+    whitePieces.push({
+      geo: new THREE.SphereGeometry(0.2, 6, 4),
+      matrix: T(Math.cos(a) * 0.95, 2.95, Math.sin(a) * 0.95, 1, 0.5, 1),
+    });
   }
-  return parts;
+  return [
+    {
+      geo: mergeGeos([
+        { geo: new THREE.CylinderGeometry(0.36, 0.5, 2.3, 8), matrix: T(0, 1.15, 0) },
+        { geo: new THREE.CylinderGeometry(1.38, 1.1, 0.22, 10), matrix: T(0, 2.25, 0) },
+      ]),
+      mat: flatMat(0xf8e8d4),
+    },
+    {
+      geo: new THREE.SphereGeometry(1.45, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2),
+      mat: flatMat(0xb0418f, { emissive: 0x5c1a50, emissiveIntensity: 0.25 }),
+      matrix: T(0, 2.3, 0, 1, 0.72, 1),
+    },
+    { geo: mergeGeos(whitePieces), mat: flatMat(0xffffff) },
+  ];
 }
 
 /**
@@ -1066,19 +1402,45 @@ export function moundParts(theme) {
 }
 
 /**
- * 远山的部件：山体 + 雪顶
- * 注意：雪顶圆锥要比山体同高度处略“胖”一点。如果两个圆锥斜率完全相同，
- * 表面会重合在一起，GPU 分不清谁在前面，远处的雪山就会一闪一闪（z-fighting）。
- * @param {boolean|object} theme 章节主题（mtn 字段可以换山的颜色）
+ * 真实感多脊雪山部件：主峰 + 两侧错落副峰 + 锯齿雪线冰帽（2 个 Draw Call 合批，告别单调圆锥）
+ * @param {boolean|object} theme 地图主题（mtn 字段指定 [岩体色, 雪顶色]）
  */
 export function mountainParts(theme) {
   const th = themeOf(theme);
-  const body = th.mtn ? th.mtn[0] : th.night ? 0x34405e : 0x9c7a62;
-  const cap = th.mtn ? th.mtn[1] : th.night ? 0xb8c6e0 : 0xffffff;
+  const body = th.mtn ? th.mtn[0] : th.night ? 0x34405e : 0x6e85a1;
+  const cap = th.mtn ? th.mtn[1] : th.night ? 0xb8c6e0 : 0xf7fbff;
+
+  // 对圆锥顶点施加确定性山脊起伏，生成棱角分明的真实阿尔卑斯峰体
+  const sculptPeak = (r, h, segs, seed) => {
+    const geo = new THREE.ConeGeometry(r, h, segs, 3);
+    const pos = geo.attributes.position;
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
+      const t = (y + h * 0.5) / h; // 0=山脚, 1=山顶
+      if (t > 0.04 && t < 0.96) {
+        const ang = Math.atan2(z, x);
+        const ridge = 1 + Math.sin(ang * 3 + seed) * 0.16 + Math.cos(ang * 5 - seed * 1.4) * 0.09;
+        pos.setX(i, x * ridge);
+        pos.setZ(i, z * ridge);
+      }
+    }
+    geo.computeVertexNormals();
+    return geo;
+  };
+
+  const rockGeo = mergeGeos([
+    { geo: sculptPeak(1.02, 1.0, 8, 1.1), matrix: T(0, 0.5, 0) },
+    { geo: sculptPeak(0.74, 0.72, 7, 2.7), matrix: T(0.56, 0.36, 0.22) },
+    { geo: sculptPeak(0.68, 0.64, 7, 4.3), matrix: T(-0.54, 0.32, -0.18) },
+  ]);
+  const snowGeo = mergeGeos([
+    { geo: sculptPeak(0.56, 0.5, 8, 1.1), matrix: T(0, 0.78, 0) },
+    { geo: sculptPeak(0.42, 0.38, 7, 2.7), matrix: T(0.56, 0.56, 0.22) },
+    { geo: sculptPeak(0.38, 0.34, 7, 4.3), matrix: T(-0.54, 0.5, -0.18) },
+  ]);
   return [
-    { geo: new THREE.ConeGeometry(1, 1, 6), mat: flatMat(body), matrix: T(0, 0.5, 0) },
-    // 雪顶：底半径 0.5、高 0.45，底部在 y=0.57（山体此处半径只有 0.43），整体包在山体外面
-    { geo: new THREE.ConeGeometry(0.5, 0.45, 6), mat: flatMat(cap), matrix: T(0, 0.795, 0) },
+    { geo: rockGeo, mat: flatMat(body) },
+    { geo: snowGeo, mat: flatMat(cap) },
   ];
 }
 
@@ -1308,8 +1670,12 @@ export function boostTexture() {
   return tex;
 }
 
-/** 圆形柔光贴图（雪花粒子、影子用） */
+/**
+ * 圆形柔光贴图（雪花粒子、影子用，带缓存复用）
+ */
 export function softDotTexture(inner = 'rgba(255,255,255,1)', outer = 'rgba(255,255,255,0)') {
+  const key = `${inner}|${outer}`;
+  if (dotTexCache.has(key)) return dotTexCache.get(key);
   const c = platform.createCanvas();
   c.width = 64;
   c.height = 64;
@@ -1319,5 +1685,140 @@ export function softDotTexture(inner = 'rgba(255,255,255,1)', outer = 'rgba(255,
   grd.addColorStop(1, outer);
   g.fillStyle = grd;
   g.fillRect(0, 0, 64, 64);
-  return new THREE.CanvasTexture(c);
+  const tex = new THREE.CanvasTexture(c);
+  dotTexCache.set(key, tex);
+  return tex;
+}
+
+/**
+ * 程序化多主题雪道表面贴图（128×128 无缝平铺，与顶点烘焙阴影与主题色叠加）
+ * 支持：corduroy(压雪灯芯绒) / ice(冰面晶纹) / canyon(峡谷砂雪) / sakura(落樱粉雪) /
+ *       candy(糖果霜纹) / volcano(火山灰纹) / mushroom(菌丝星尘)
+ * @param {string} style
+ */
+export function trackTexture(style = 'corduroy') {
+  if (trackTexCache.has(style)) return trackTexCache.get(style);
+  const c = platform.createCanvas();
+  c.width = 128;
+  c.height = 128;
+  const g = c.getContext('2d');
+  g.fillStyle = '#ffffff';
+  g.fillRect(0, 0, 128, 128);
+
+  if (style === 'ice') {
+    // 冰晶折光条与浅蓝裂隙纹理
+    for (let x = 0; x < 128; x += 16) {
+      g.fillStyle = x % 32 === 0 ? 'rgba(180,235,255,0.22)' : 'rgba(255,255,255,0.12)';
+      g.fillRect(x, 0, 8, 128);
+    }
+    g.strokeStyle = 'rgba(120,205,245,0.34)';
+    g.lineWidth = 1.5;
+    for (let k = 0; k < 10; k++) {
+      const x = (k * 37) % 128, y = (k * 53) % 128;
+      g.beginPath();
+      g.moveTo(x, y);
+      g.lineTo(x + 22, y + 14);
+      g.lineTo(x + 12, y + 34);
+      g.stroke();
+    }
+  } else if (style === 'canyon') {
+    // 风蚀横向沙雪纹理
+    for (let y = 0; y < 128; y += 8) {
+      g.fillStyle = y % 16 === 0 ? 'rgba(195,140,105,0.16)' : 'rgba(255,235,215,0.1)';
+      g.fillRect(0, y, 128, 3);
+    }
+  } else if (style === 'sakura') {
+    // 细腻压雪纹 + 散落粉樱花瓣
+    for (let x = 0; x < 128; x += 8) {
+      g.fillStyle = 'rgba(230,175,200,0.1)';
+      g.fillRect(x, 0, 3, 128);
+    }
+    for (let k = 0; k < 18; k++) {
+      const px = (k * 43 + 11) % 120 + 4;
+      const py = (k * 67 + 19) % 120 + 4;
+      g.save();
+      g.translate(px, py);
+      g.rotate(k * 0.9);
+      g.fillStyle = k % 2 ? 'rgba(244,143,177,0.48)' : 'rgba(255,193,217,0.52)';
+      g.beginPath();
+      g.ellipse(0, 0, 4.2, 2.2, 0, 0, Math.PI * 2);
+      g.fill();
+      g.restore();
+    }
+  } else if (style === 'candy') {
+    // 梦幻糖霜彩点 + 柔和条纹
+    for (let x = 0; x < 128; x += 16) {
+      g.fillStyle = x % 32 === 0 ? 'rgba(255,182,225,0.16)' : 'rgba(165,230,255,0.15)';
+      g.fillRect(x, 0, 8, 128);
+    }
+    const cols = ['#ff80ab', '#80d8ff', '#ffe57f', '#b9f6ca'];
+    for (let k = 0; k < 16; k++) {
+      g.fillStyle = cols[k % cols.length];
+      g.globalAlpha = 0.42;
+      g.fillRect((k * 31 + 7) % 122, (k * 59 + 13) % 122, 5, 2.5);
+    }
+    g.globalAlpha = 1;
+  } else if (style === 'volcano') {
+    // 火山灰纹与微暖岩脉
+    for (let x = 0; x < 128; x += 10) {
+      g.fillStyle = 'rgba(95,70,65,0.16)';
+      g.fillRect(x, 0, 4, 128);
+    }
+    g.strokeStyle = 'rgba(255,120,60,0.22)';
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(8, 0);
+    g.lineTo(18, 64);
+    g.lineTo(8, 128);
+    g.stroke();
+  } else if (style === 'mushroom') {
+    // 奇幻荧光孢子星尘纹
+    for (let x = 0; x < 128; x += 12) {
+      g.fillStyle = 'rgba(170,145,235,0.13)';
+      g.fillRect(x, 0, 5, 128);
+    }
+    for (let k = 0; k < 14; k++) {
+      g.fillStyle = k % 2 ? 'rgba(195,155,255,0.42)' : 'rgba(255,230,140,0.45)';
+      g.beginPath();
+      g.arc((k * 47 + 9) % 120 + 4, (k * 73 + 5) % 120 + 4, 2.2, 0, Math.PI * 2);
+      g.fill();
+    }
+  } else {
+    // 经典压雪车灯芯绒（Corduroy）纵向纹理，高速下提供极佳速度感
+    for (let x = 0; x < 128; x += 8) {
+      g.fillStyle = 'rgba(165,195,225,0.19)';
+      g.fillRect(x, 0, 3, 128);
+      g.fillStyle = 'rgba(255,255,255,0.14)';
+      g.fillRect(x + 3, 0, 2, 128);
+    }
+  }
+
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(1, 1);
+  trackTexCache.set(style, tex);
+  return tex;
+}
+
+/** 旗门部件（用于 InstancedMesh 合批绘制） */
+export function flagParts(color) {
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute([0, 1.78, 0, 0, 1.24, 0, 0, 1.52, 0.8], 3));
+  geo.computeVertexNormals();
+  return [
+    { geo: new THREE.CylinderGeometry(0.045, 0.055, 1.85, 6), mat: flatMat(0xffffff), matrix: T(0, 0.92, 0) },
+    { geo, mat: flatMat(color, { side: THREE.DoubleSide }) },
+  ];
+}
+
+/** 风向袋部件（用于 InstancedMesh 合批绘制） */
+export function windsockParts() {
+  const sockGeo = new THREE.ConeGeometry(0.32, 1.5, 8, 1, true);
+  sockGeo.rotateZ(Math.PI / 2);
+  return [
+    { geo: new THREE.CylinderGeometry(0.06, 0.08, 3.2, 6), mat: flatMat(0x90a4ae), matrix: T(0, 1.6, 0) },
+    { geo: sockGeo, mat: flatMat(0xff5722, { side: THREE.DoubleSide }), matrix: T(0.75, 3.0, 0) },
+  ];
 }

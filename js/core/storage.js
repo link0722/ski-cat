@@ -7,24 +7,29 @@ import { STARTER, UPGRADES, UPGRADE_KEYS, ITEM_KEYS } from './config.js';
 import { platform } from '../platform/index.js';
 
 const SAVE_KEY = 'skicat.save.v1'; // 存档的存储位置。名字带 v1 但不要改：改了老玩家就找不到自己的进度了
-/** 存档结构的版本号：以后调整存档结构时加 1，并在 migrate() 里写从旧版本迁移的办法 */
-const SAVE_VERSION = 3;
+/** 存档结构的版本号：v4 将 1~1000 关核心升级扩展为 100 级、收入扩展为 40 级 */
+const SAVE_VERSION = 4;
 
 /** 生成一份全新的默认存档 */
 function defaultSave() {
   return {
     version: SAVE_VERSION, // 存档结构版本
     coins: STARTER.coins, // 金币
+    diamonds: STARTER.diamonds, // 钻石（用于购买高级雪场地图等）
     upgrades: { sling: 0, ski: 0, handling: 0, income: 0 }, // 四项升级等级
     items: { ...STARTER.items }, // 道具库存数量
     carry: { rocket: true, shield: true, magnet: true }, // 下一局是否携带（有库存时才真正生效）
-    owned: { cat: ['seal'], ski: ['wood'] }, // 已拥有的外观
-    equipped: { cat: 'seal', ski: 'wood' }, // 当前装备的外观
+    owned: { cat: ['seal'], ski: ['wood'], map: ['snow'] }, // 已拥有的外观与地图
+    equipped: { cat: 'seal', ski: 'wood', map: 'snow' }, // 当前装备的外观与地图
     stars: {}, // { 关卡号: 最高星数 }
     unlocked: 1, // 已解锁的最大关卡号
     current: 1, // 当前选中的关卡
     sound: true, // 音效开关
+    bgm: true, // 背景音乐开关
+    jumpBtn: false, // 移动端是否显示右下角独立跳跃键（默认副手轻点任意空白处即可起跳）
     infinite: false, // 是否已用口令开启“无限金币”
+    infiniteDiamonds: false, // 是否已开启“无限钻石”
+    infiniteItems: false, // 是否已开启“无限道具”
     redeemed: [], // 已经兑换过的口令
     daily: { date: '', tasks: [] }, // 每日任务：日期 + 当天的 3 个任务进度
     signin: { last: '', count: 0 }, // 每日签到：上次签到日期 + 累计签到天数（7 天一轮）
@@ -45,19 +50,27 @@ function migrate(raw) {
   s.items = { ...d.items, ...(raw.items || {}) };
   s.carry = { ...d.carry, ...(raw.carry || {}) };
   s.owned = { ...d.owned, ...(raw.owned || {}) };
+  if (!Array.isArray(s.owned.map) || !s.owned.map.length) s.owned.map = ['snow'];
   s.equipped = { ...d.equipped, ...(raw.equipped || {}) };
+  if (!s.equipped.map) s.equipped.map = 'snow';
   s.stars = { ...(raw.stars || {}) };
   s.daily = { ...d.daily, ...(raw.daily || {}) };
   s.signin = { ...d.signin, ...(raw.signin || {}) };
   s.redeemed = Array.isArray(raw.redeemed) ? raw.redeemed : [];
-  // v3 只换算一次，先清理旧等级再按新上限截断，避免异常值越界。
+  // 按旧版本号一次性等比换算升级等级（v1/v2 为 10 级制，v3 为 30/20 级制，v4 为 100/40 级制）。
   for (const key of UPGRADE_KEYS) {
     const level = Math.max(0, Math.floor(s.upgrades[key]) || 0);
-    const scale = version < 3 ? (key === 'income' ? 2 : 3) : 1;
-    s.upgrades[key] = Math.min(UPGRADES[key].max, level * scale);
+    let scaled = level;
+    if (version < 3) scaled = Math.round(level * (key === 'income' ? 4 : 10));
+    else if (version === 3) scaled = Math.round(level * (key === 'income' ? 2 : 100 / 30));
+    s.upgrades[key] = Math.min(UPGRADES[key].max, scaled);
   }
   ITEM_KEYS.forEach((k) => (s.items[k] = Math.max(0, s.items[k] | 0)));
   s.coins = Math.max(0, Math.floor(s.coins) || 0);
+  s.diamonds = Math.max(0, Math.floor(s.diamonds ?? STARTER.diamonds) || 0);
+  if (typeof s.bgm !== 'boolean') s.bgm = true;
+  s.infiniteDiamonds = !!s.infiniteDiamonds;
+  s.infiniteItems = !!s.infiniteItems;
   return s;
 }
 
@@ -138,12 +151,47 @@ export function coinText() {
   return save.infinite ? '∞' : String(save.coins);
 }
 
+/** 钻石读写（支持无限钻石口令） */
+export function canAffordDiamond(price) {
+  return save.infiniteDiamonds || save.diamonds >= price;
+}
+
+export function spendDiamond(price) {
+  if (!canAffordDiamond(price)) return false;
+  if (!save.infiniteDiamonds) save.diamonds -= price;
+  return true;
+}
+
+export function addDiamonds(n) {
+  save.diamonds += Math.max(0, Math.round(n));
+}
+
+export function diamondText() {
+  return save.infiniteDiamonds ? '∞' : String(save.diamonds);
+}
+
+/** 道具库存读写（支持无限道具口令） */
+export function hasItem(k) {
+  return save.infiniteItems || (save.items[k] || 0) > 0;
+}
+
+export function consumeItem(k) {
+  if (!hasItem(k)) return false;
+  if (!save.infiniteItems) save.items[k]--;
+  return true;
+}
+
+export function itemCountText(k) {
+  return save.infiniteItems ? '∞' : String(save.items[k] || 0);
+}
+
 /**
- * 发放奖励：{ coins, items: { rocket: 1, ... } }
- * @param {{coins?:number, items?:object}} r 奖励
+ * 发放奖励：{ coins, diamonds, items: { rocket: 1, ... } }
+ * @param {{coins?:number, diamonds?:number, items?:object}} r 奖励
  */
 export function grantReward(r) {
   if (r.coins) addCoins(r.coins);
+  if (r.diamonds) addDiamonds(r.diamonds);
   for (const [k, n] of Object.entries(r.items || {})) save.items[k] = (save.items[k] || 0) + n;
 }
 

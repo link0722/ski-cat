@@ -2,11 +2,11 @@
 // panels.js —— 两个次要面板的内容：每日福利（签到 + 任务）、设置
 // 由 ui.js 的弹窗调用：这里只负责“画”，状态和动作都走传入的 ui。
 // =============================================================
-import { SIGNIN_REWARDS } from '../core/config.js';
-import { save, persist } from '../core/storage.js';
-import { sfx, setEnabled } from '../audio.js';
+import { SIGNIN_REWARDS, RECHARGE_PACKS } from '../core/config.js';
+import { save, persist, addDiamonds, diamondText } from '../core/storage.js';
+import { sfx, setEnabled, setBgmEnabled } from '../audio.js';
 import { taskInfo, claimTask, canSignin, signinDay, claimSignin, rewardParts } from '../core/daily.js';
-import { box, button, measure, roundButton, roundRect, row, smallButtonRect, text } from './draw.js';
+import { box, button, diagOf, measure, pill, roundButton, roundRect, row, smallButtonRect, text } from './draw.js';
 import { hot, tap } from './kit.js';
 import { VERSION } from '../version.js';
 
@@ -144,10 +144,38 @@ export function paintSettings(ui, c, cw, L, repaint) {
       repaint();
     });
   });
+  // 背景音乐开关
+  row_('背景音乐', 40, (t) => {
+    const sx = cw - 12 - 64;
+    box(c, sx, t + 6, 64, 28, 14, save.bgm ? '#00c853' : '#78909c');
+    text(c, save.bgm ? '开' : '关', sx + 32, t + 21, { size: 16, outline: false });
+    hot(L, sx, t + 6, 64, 28, () => {
+      save.bgm = !save.bgm;
+      setBgmEnabled(save.bgm);
+      persist();
+      repaint();
+    });
+  });
+  // 独立跳跃键开关（方案 A：默认副手轻点任意空白处起跳，也可开启右下角独立按钮）
+  row_('独立跳跃键', 40, (t) => {
+    const sx = cw - 12 - 64;
+    box(c, sx, t + 6, 64, 28, 14, save.jumpBtn ? '#00c853' : '#78909c');
+    text(c, save.jumpBtn ? '开' : '关', sx + 32, t + 21, { size: 16, outline: false });
+    hot(L, sx, t + 6, 64, 28, () => {
+      save.jumpBtn = !save.jumpBtn;
+      persist();
+      ui.hud.refresh();
+      repaint();
+    });
+  });
   // 操作说明
-  row_('操作说明', 58, (t) => {
-    ['起点：按住角色向下拉，松手发射', '滑行：按住屏幕出现摇杆，左右拖动转向'].forEach((ln, i) =>
-      text(c, ln, cw - 12, t + 21 + i * 19, { size: 12, outline: false, weight: 700, color: 'rgba(255, 255, 255, .9)', align: 'right' }));
+  row_('操作说明', 78, (t) => {
+    [
+      '起点：下拉至金色完美区松手触发完美弹射',
+      '滑行：左右转向 · 上推俯冲加速 · 下拉急刹',
+      '跳跃：另指点屏/空格起跳，空中长按360°炫技',
+    ].forEach((ln, i) =>
+      text(c, ln, cw - 12, t + 20 + i * 19, { size: 11, outline: false, weight: 700, color: 'rgba(255, 255, 255, .92)', align: 'right' }));
   });
   // 口令兑换：弹出一个输入框
   row_('口令兑换', 42, (t) => {
@@ -169,4 +197,87 @@ export function paintSettings(ui, c, cw, L, repaint) {
   y += 50 + 10;
   text(c, `暹罗猫滑雪 v${VERSION}`, cw / 2, y + 6, { size: 11, outline: false, color: 'rgba(255, 255, 255, .7)' });
   return y + 16;
+}
+
+/**
+ * 钻石充值面板（钻石唯一常规获取渠道；当前为演示充值，后续可直接接入微信/抖音小游戏支付）
+ * @param {object} ui @param {CanvasRenderingContext2D} c @param {number} cw 内容区宽度
+ * @param {object|null} L @param {Function} repaint
+ * @returns {number} 内容高度
+ */
+export function paintRecharge(ui, c, cw, L, repaint) {
+  roundButton(c, cw - 18, 18, 18, '✕', { size: 16 });
+  hot(L, cw - 40, 0, 40, 40, tap(() => ui.closeTop()));
+
+  let y = 24;
+  text(c, '钻石充值', cw / 2, y, { size: 26 });
+  y += 26;
+
+  // 当前余额胶囊
+  pill(c, cw / 2, y + 10, [
+    { t: 'text', s: '当前拥有', size: 12, color: '#cfe0ff' },
+    { t: 'gap', size: 6 },
+    { t: 'diamond', size: 15 },
+    { t: 'gap', size: 4 },
+    { t: 'text', s: diamondText(), size: 16, color: '#80e8ff' },
+  ], { h: 28, bg: 'rgba(10, 25, 50, .45)', padX: 14, padL: 14 });
+  y += 32;
+
+  text(c, '高级角色、雪橇与雪场地图需使用钻石解锁', cw / 2, y, {
+    size: 11, outline: false, weight: 700, color: '#d8ecff',
+  });
+  y += 16;
+
+  // 4 个充值档位（2 × 2 精致卡片）
+  const gap = 10;
+  const cardW = (cw - gap) / 2;
+  const cardH = 122;
+  RECHARGE_PACKS.forEach((p, i) => {
+    const x = (i % 2) * (cardW + gap);
+    const yy = y + Math.floor(i / 2) * (cardH + gap);
+    box(c, x, yy, cardW, cardH, 16, '#ffffff', { border: 2.5, borderColor: '#bfe6ff' });
+
+    // 顶栏渐变 + 优惠标签
+    c.save();
+    roundRect(c, x + 2, yy + 2, cardW - 4, 30, 14);
+    c.clip();
+    c.fillStyle = diagOf(c, p.color, x, yy, cardW, 30);
+    c.fillRect(x, yy, cardW, 30);
+    c.restore();
+    text(c, p.title, x + 10, yy + 17, { size: 12, outline: false, shadow: 1, align: 'left' });
+    const tagW = measure(c, p.tag, 9) + 10;
+    box(c, x + cardW - tagW - 6, yy + 8, tagW, 16, 8, 'rgba(0, 0, 0, .26)');
+    text(c, p.tag, x + cardW - tagW / 2 - 6, yy + 16, { size: 9, outline: false, color: '#fff59d' });
+
+    // 钻石数额
+    row(c, [
+      { t: 'diamond', size: 22 },
+      { t: 'gap', size: 5 },
+      { t: 'text', s: `+${p.diamonds}`, size: 22, color: '#0277bd' },
+    ], x + cardW / 2, yy + 56);
+
+    // 底部充值按钮
+    const bx = x + 10, by = yy + 82, bw = cardW - 20, bh = 30;
+    box(c, bx, by, bw, bh, 12, '#01579b');
+    box(c, bx, by, bw, bh - 3, 12, ['#4fc3f7', '#0288d1']);
+    text(c, `¥ ${p.rmb}`, x + cardW / 2, by + 13, { size: 15, outline: false, shadow: 1 });
+
+    hot(L, x, yy, cardW, cardH, tap(() => {
+      addDiamonds(p.diamonds);
+      persist();
+      sfx.reward();
+      ui.hud.toast(`充值成功！获得 +${p.diamonds} 钻石`, 'gold');
+      ui.refreshCoins();
+      repaint();
+    }));
+  });
+
+  y += cardH * 2 + gap + 12;
+  text(c, '演示充值模式 · 正式上线可对接微信/抖音小游戏支付', cw / 2, y, {
+    size: 10, outline: false, weight: 700, color: 'rgba(255, 255, 255, .78)',
+  });
+  y += 16;
+  button(c, 0, y, cw, 44, '完成', 'primary', { size: 18 });
+  hot(L, 0, y, cw, 44, tap(() => ui.closeTop()));
+  return y + 48;
 }

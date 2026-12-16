@@ -118,6 +118,36 @@ export function coin(ctx, cx, cy, r) {
   ctx.fill();
 }
 
+/** 钻石小图标：多面切工晶蓝渐变宝石 */
+export function diamond(ctx, cx, cy, r) {
+  ctx.save();
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - r);
+  ctx.lineTo(cx + r * 0.92, cy - r * 0.22);
+  ctx.lineTo(cx, cy + r);
+  ctx.lineTo(cx - r * 0.92, cy - r * 0.22);
+  ctx.closePath();
+  const g = ctx.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+  g.addColorStop(0, '#e0f7fa');
+  g.addColorStop(0.45, '#29b6f6');
+  g.addColorStop(1, '#0277bd');
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.lineWidth = Math.max(1.2, r * 0.16);
+  ctx.strokeStyle = '#01579b';
+  ctx.stroke();
+  // 顶面高光切面
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - r * 0.85);
+  ctx.lineTo(cx + r * 0.42, cy - r * 0.22);
+  ctx.lineTo(cx, cy + r * 0.25);
+  ctx.lineTo(cx - r * 0.42, cy - r * 0.22);
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(255,255,255,0.48)';
+  ctx.fill();
+  ctx.restore();
+}
+
 /** 量一段文字的宽度 */
 export function measure(ctx, str, size, weight = 900) {
   ctx.font = `${weight} ${size}px ${FONT}`;
@@ -269,6 +299,7 @@ function itemWidth(ctx, it) {
 function drawItem(ctx, it, x, cy) {
   if (it.t === 'text') text(ctx, it.s, x, cy, { size: it.size, color: it.color, outline: false, weight: it.weight || 900, align: 'left' });
   else if (it.t === 'coin') coin(ctx, x + it.size / 2, cy, it.size / 2);
+  else if (it.t === 'diamond') diamond(ctx, x + it.size / 2, cy, it.size / 2);
   else if (it.t === 'emoji') emoji(ctx, it.s, x + it.size / 2, cy, it.size);
   else if (it.t === 'check') {
     circle(ctx, x + it.size / 2, cy, it.size / 2, it.on ? '#00c853' : 'rgba(255, 255, 255, .25)');

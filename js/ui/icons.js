@@ -194,6 +194,64 @@ export function skiSwatch(ctx, cx, cy, size, s) {
       g.addColorStop(1, '#ffb300');
       ctx.fillStyle = g;
       ctx.fillRect(left, -30, 12, 60);
+    } else if (s.pattern === 'bamboo') {
+      const g = ctx.createLinearGradient(left, 0, left + 12, 0);
+      g.addColorStop(0, '#2e7d32');
+      g.addColorStop(0.5, '#66bb6a');
+      g.addColorStop(1, '#2e7d32');
+      ctx.fillStyle = g;
+      ctx.fillRect(left, -30, 12, 60);
+      ctx.fillStyle = '#1b5e20';
+      for (let y = -16; y <= 18; y += 16) ctx.fillRect(left, y, 12, 2.2);
+    } else if (s.pattern === 'sakura') {
+      const g = ctx.createLinearGradient(0, -25, 0, 25);
+      g.addColorStop(0, '#fff4f8');
+      g.addColorStop(1, '#f48fb1');
+      ctx.fillStyle = g;
+      ctx.fillRect(left, -30, 12, 60);
+      ctx.fillStyle = '#ec407a';
+      for (const y of [-14, 2, 16]) circle(ctx, left + 6, y, 2.6, '#ec407a');
+    } else if (s.pattern === 'cyber') {
+      ctx.fillStyle = '#0d1424';
+      ctx.fillRect(left, -30, 12, 60);
+      ctx.fillStyle = '#00e5ff';
+      ctx.fillRect(left + 5, -30, 2, 60);
+      ctx.fillStyle = '#ff17a8';
+      ctx.fillRect(left + 1, -30, 1.5, 60);
+      ctx.fillRect(left + 9.5, -30, 1.5, 60);
+    } else if (s.pattern === 'magma') {
+      ctx.fillStyle = '#231414';
+      ctx.fillRect(left, -30, 12, 60);
+      ctx.strokeStyle = '#ff5722';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(left + 3, -24);
+      ctx.lineTo(left + 9, -8);
+      ctx.lineTo(left + 3, 8);
+      ctx.lineTo(left + 9, 24);
+      ctx.stroke();
+      ctx.strokeStyle = '#ffca28';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    } else if (s.pattern === 'aurora') {
+      const g = ctx.createLinearGradient(0, -25, 0, 25);
+      g.addColorStop(0, '#071b33');
+      g.addColorStop(0.35, '#00bfa5');
+      g.addColorStop(0.68, '#40c4ff');
+      g.addColorStop(1, '#7c4dff');
+      ctx.fillStyle = g;
+      ctx.fillRect(left, -30, 12, 60);
+    } else if (s.pattern === 'dragon') {
+      const g = ctx.createLinearGradient(0, -25, 0, 25);
+      g.addColorStop(0, '#06283d');
+      g.addColorStop(0.5, '#0e5a7a');
+      g.addColorStop(1, '#06283d');
+      ctx.fillStyle = g;
+      ctx.fillRect(left, -30, 12, 60);
+      ctx.fillStyle = '#ffd54f';
+      for (let y = -18; y <= 18; y += 9) ctx.fillRect(left + 2, y, 8, 1.6);
+      ctx.fillStyle = '#80f4ff';
+      ctx.fillRect(left + 5.2, -26, 1.6, 52);
     } else {
       ctx.fillStyle = base;
       ctx.fillRect(left, -30, 12, 60);

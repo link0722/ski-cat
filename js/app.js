@@ -10,7 +10,7 @@ import { Root } from './ui/kit.js';
 import { UI } from './ui/ui.js';
 import { Overlay } from './render/overlay.js';
 import { save, persist } from './core/storage.js';
-import { unlock, setEnabled } from './audio.js';
+import { unlock, setEnabled, setBgmEnabled } from './audio.js';
 import { LEVEL_COUNT } from './core/levels.js';
 import { platform } from './platform/index.js';
 
@@ -26,6 +26,7 @@ export function start(canvas) {
   save.current = Math.max(1, Math.min(save.current, save.unlocked, LEVEL_COUNT));
   persist();
   setEnabled(save.sound);
+  setBgmEnabled(save.bgm);
 
   // 创建顺序有讲究：游戏要拿到局内界面（HUD），菜单界面要拿到游戏
   const kit = new Root();
@@ -55,7 +56,17 @@ export function start(canvas) {
     game.pointer(type, p);
   });
 
-  game.loadLevel(save.current);
+  // 支持网页端通过 ?level=N&map=aurora 快速预览任意关卡与雪场地图（不修改存档）
+  let initLevel = save.current;
+  let initMap = save.equipped.map || 'snow';
+  if (typeof location !== 'undefined' && location.search) {
+    const sp = new URLSearchParams(location.search);
+    const n = Number(sp.get('level'));
+    if (Number.isInteger(n) && n >= 1 && n <= LEVEL_COUNT) initLevel = n;
+    const m = sp.get('map');
+    if (m) initMap = m;
+  }
+  game.loadLevel(initLevel, initMap);
   ui.toHub();
 
   // 主循环：物理和 3D → 界面的动画、滚动、重画 → 把界面贴到画面上
