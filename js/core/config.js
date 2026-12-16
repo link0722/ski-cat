@@ -47,8 +47,9 @@ export const PHYS = {
   ollieVy: 5.4, // 主动起跳竖直速度（m/s）
   coyoteTime: 0.12, // 离地后允许补跳的宽容时间（s）
   jumpBuffer: 0.12, // 落地前提前按跳的输入缓冲（s）
-  trickSpinRate: 7.4, // 空中特技旋转角速度（rad/s）
-  trickBoost: 3.0, // 每次空中特技成功落地加速（m/s）
+  trickSpinRate: 7.4, // 空中横转特技角速度（rad/s）
+  flipSpinRate: 8.6, // 长按跳跃键空翻旋转角速度（rad/s）
+  trickBoost: 3.0, // 每次空中特技/空翻成功落地加速（m/s）
   perfectBoost: 2.0, // 完美落地爆发加速（m/s）
   gateBoost: 2.4, // 穿过旗门速度奖励（m/s）
   nearMissDist: 1.85, // 擦边闪避判定距离（m）

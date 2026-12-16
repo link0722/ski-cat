@@ -145,7 +145,49 @@ function checkProfiles() {
   console.log(`${LEVEL_COUNT} 关，${types.size} 种地形，单关最大连续爬升 ${min.toFixed(1)}～${max.toFixed(1)} 米，上坡里程占比 ${(100 * rising / total).toFixed(1)}%。`);
 }
 
+/** 验证跳跃键短按普通起跳与长按空中空翻（Refs #1） */
+function checkJumpAndFlip() {
+  const makeDownhill = () => {
+    const level = {
+      diff: 0.2, pieces: [{ len: 240, slope: 0.14, width: 18 }], finishS: 220,
+      structures: [], coins: [], fish: [], boosts: [], ramps: [], obstacles: [], zones: [],
+    };
+    const run = createRun(buildTrackData(level), level, stock, {});
+    launch(run, 0.9, 0, 12, 0);
+    return run;
+  };
+
+  // 短按：触发普通起跳，不触发空翻
+  const shortRun = makeDownhill();
+  const shortEv = [];
+  stepRun(shortRun, { steer: 0, jump: true, flip: false }, dt, shortEv);
+  while (!shortRun.ended && shortRun.airborne && shortRun.t < 5) {
+    stepRun(shortRun, { steer: 0, jump: false, flip: false }, dt, shortEv);
+  }
+  assert.ok(shortEv.some((e) => e.type === 'ollie'), '短按未触发主动起跳');
+  assert.equal(shortEv.filter((e) => e.type === 'flip').length, 0, '短按不应触发空翻');
+  assert.equal(shortRun.trickCount, 0);
+
+  // 长按：起跳后长按 >=0.16s 完成空翻，松手后平稳落地并获得空翻加速
+  const flipRun = makeDownhill();
+  const flipEv = [];
+  stepRun(flipRun, { steer: 0, jump: true, flip: false }, dt, flipEv);
+  let holdT = 0;
+  let flippedOnce = false;
+  while (!flipRun.ended && flipRun.airborne && flipRun.t < 5) {
+    holdT += dt;
+    const holdFlip = holdT >= 0.16 && !flippedOnce;
+    stepRun(flipRun, { steer: 0, jump: false, flip: holdFlip }, dt, flipEv);
+    if (flipEv.some((e) => e.type === 'flip')) flippedOnce = true;
+  }
+  assert.ok(flippedOnce, '长按跳跃未完成空中空翻');
+  assert.ok(flipRun.trickCount >= 1, '空翻未计入特技次数');
+  const landEv = flipEv.find((e) => e.type === 'land');
+  assert.ok(landEv && landEv.flipped && landEv.tricks >= 1, '空翻落地未判定成功');
+}
+
 checkLayers();
 checkSpecials();
+checkJumpAndFlip();
 checkProfiles();
-console.log('分层通行、落地、隔层拾取、弹跳、雪崩和教学关检查通过。');
+console.log('分层通行、落地、隔层拾取、弹跳、雪崩、短按跳/长按空翻和教学关检查通过。');

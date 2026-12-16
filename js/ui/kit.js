@@ -119,7 +119,7 @@ export class Layer {
     // 其它地方补的是 L.ox / L.oy
     const sc = this._scroller;
     const ox = sc ? sc.vx : this.ox, oy = sc ? sc.vy : this.oy;
-    this.hotspots.push({ x: x + ox, y: y + oy, w, h, tap, fire: o.fire || 'up', sc });
+    this.hotspots.push({ x: x + ox, y: y + oy, w, h, tap, up: o.up || null, fire: o.fire || 'up', sc });
   }
 
   /**
@@ -237,7 +237,12 @@ export class Root {
   remove(L) {
     const i = this.layers.indexOf(L);
     if (i >= 0) this.layers.splice(i, 1);
-    for (const [id, t] of this.touches) if (t.layer === L) this.touches.delete(id);
+    for (const [id, t] of this.touches) {
+      if (t.layer === L) {
+        if (t.hot && t.hot.up) t.hot.up();
+        this.touches.delete(id);
+      }
+    }
     if (this.onChange) this.onChange(L, false);
   }
 
@@ -303,10 +308,11 @@ export class Root {
       }
       return true;
     }
-    // up / cancel：没拖动过才算点击
+    // up / cancel：按住型按钮始终通知松手回调；普通点击没拖动过才触发 tap（fire:'down' 不重复触发）
     this.touches.delete(p.id);
+    if (t.hot && t.hot.up) t.hot.up();
     if (type === 'up') {
-      if (!t.moved && t.hot) t.hot.tap();
+      if (!t.moved && t.hot && t.hot.fire !== 'down') t.hot.tap();
       if (t.sc && t.moved && platform.now() - t.lastT < 80) t.sc.v = t.v; // 顺势一甩：交给惯性
     }
     return true;

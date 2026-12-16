@@ -90,12 +90,14 @@ export class Game {
     this.paused = false;
     this.time = 0;
     this.acc = 0; // 物理步长累积
-    this.input = { steer: 0, tuck: 0, brake: 0, jump: false, trick: 0 };
+    this.input = { steer: 0, tuck: 0, brake: 0, jump: false, trick: 0, flip: false };
     this.keys = { left: false, right: false, up: false, down: false, space: false };
     this.pull = { active: false, x0: 0, y0: 0, power: 0, aimX: 0, lastBeep: 0 };
-    // 滑行摇杆：cx/cy = 圆环中心（屏幕像素），支持左右转向 + 上推俯冲 + 下拉刹车；副手轻点触发起跳
+    // 滑行摇杆：cx/cy = 圆环中心（屏幕像素），支持左右转向 + 上推俯冲 + 下拉刹车；独立跳跃键/副手短按起跳、长按空翻
     this.steerTouch = { id: null, cx: 0, cy: 0 };
     this.trickTouchId = null;
+    this.jumpBtnHeld = false;
+    this.jumpHoldT = 0;
     this.camRoll = 0;
     this.landSquash = 0;
     this.jumpStretch = 0;
@@ -299,7 +301,10 @@ export class Game {
     this.input.brake = 0;
     this.input.jump = false;
     this.input.trick = 0;
+    this.input.flip = false;
     this.trickTouchId = null;
+    this.jumpBtnHeld = false;
+    this.jumpHoldT = 0;
     this.camRoll = 0;
     this.landSquash = 0;
     this.jumpStretch = 0;
@@ -349,7 +354,13 @@ export class Game {
   setPaused(p) {
     this.paused = p;
     setBgmPaused(p);
-    if (p) updateSlide(0);
+    if (p) {
+      this.jumpBtnHeld = false;
+      this.jumpHoldT = 0;
+      this.input.flip = false;
+      this.hud.setJumpPressed(false);
+      updateSlide(0);
+    }
   }
 
   // -----------------------------------------------------------
@@ -391,17 +402,26 @@ export class Game {
     });
   }
 
-  /** 触发主动起跳（地面 Ollie）或空中特技冲量 */
+  /** 触发主动起跳（地面 Ollie，短按即跳；持续按住由 stepPhysics 判定长按空翻） */
   triggerJump() {
     if (this.mode !== 'slide' || this.paused || this.run.ended) return;
     this.input.jump = true;
-    if (this.run.airborne) this.input.trick = this.input.steer < -0.1 ? -1 : 1;
   }
 
-  /** 持续按住特技键（供独立跳跃/特技按键调用） */
-  setTrickHold(on) {
-    if (on) this.triggerJump();
-    else this.input.trick = 0;
+  /** 独立跳跃键按住/松开：短按普通跳跃，长按起跳后做空中空翻 */
+  setJumpHold(on) {
+    if (on) {
+      if (this.mode !== 'slide' || this.paused || this.run.ended) return;
+      this.jumpBtnHeld = true;
+      this.jumpHoldT = 0;
+      this.input.jump = true;
+      this.hud.setJumpPressed(true);
+    } else {
+      this.jumpBtnHeld = false;
+      this.jumpHoldT = 0;
+      this.input.flip = false;
+      this.hud.setJumpPressed(false);
+    }
   }
 
   /**
@@ -485,6 +505,7 @@ export class Game {
     if (this.trickTouchId === p.id) {
       this.trickTouchId = null;
       this.input.trick = 0;
+      this.input.flip = false;
     }
   }
 
@@ -635,11 +656,15 @@ export class Game {
       this.input.tuck = this.keys.up ? 1 : 0;
       this.input.brake = this.keys.down ? 1 : 0;
     }
-    if (this.keys.space && this.run.airborne) {
-      this.input.trick = this.input.steer < -0.1 ? -1 : 1;
-    } else if (this.trickTouchId === null && !this.keys.space) {
-      this.input.trick = 0;
+    const holdingJump = this.jumpBtnHeld || this.keys.space || this.trickTouchId !== null;
+    if (holdingJump) {
+      this.jumpHoldT += dt;
+    } else {
+      this.jumpHoldT = 0;
     }
+    // 短按（< 0.16s）仅普通起跳；长按（>= 0.16s 或已在空中按住）触发空中空翻
+    this.input.flip = holdingJump && this.run.airborne && (this.jumpHoldT >= 0.16 || this.run.airTime >= 0.14);
+    this.input.trick = 0;
 
     const ev = this._ev;
     ev.length = 0;
@@ -732,6 +757,11 @@ export class Game {
         this.hud.toast(`${e.count * 360}° 空中炫技！`, 'gold');
         this.particles.emit(catPos, { n: 18, color: 0xffd740, speed: 4.5, up: 3, size: 0.28, life: 0.65, grav: 0.2 });
         break;
+      case 'flip':
+        sfx.trick(e.count);
+        this.hud.toast(e.count === 1 ? '空中空翻！' : `${e.count}连空翻！`, 'gold');
+        this.particles.emit(catPos, { n: 20, color: 0x80e8ff, speed: 5, up: 3.4, size: 0.3, life: 0.68, grav: 0.2 });
+        break;
       case 'fever':
         sfx.fever();
         this.shake = 0.28;
@@ -764,7 +794,7 @@ export class Game {
         this.landSquash = Math.min(0.32, 0.12 + k * 0.2);
         if (k > 0.12 || e.perfect || e.tricks > 0) sfx.land(e.v || 4, e.perfect || e.tricks > 0);
         this.shake = Math.max(this.shake, 0.3 * k);
-        if (e.tricks > 0) this.hud.toast(`特技落地加速！+${e.tricks * 360}°`, 'gold');
+        if (e.tricks > 0) this.hud.toast(e.flipped ? `空翻落地加速！×${e.tricks}` : `特技落地加速！+${e.tricks * 360}°`, 'gold');
         else if (e.perfect) this.hud.toast('完美落地加速！', 'gold');
         else if (e.badTrick) this.hud.toast('落地没摆正！', 'bad');
         const landPos = this.track.toWorld(r.s, r.d, r.h + 0.1, this.tmp2);
@@ -889,7 +919,7 @@ export class Game {
     const targetPitch = grounded ? terrainPitch : Math.max(-0.5, Math.min(0.5, Math.atan2(r.vy, Math.max(4, r.v)) * 0.6));
     this.catPitch = (this.catPitch || 0) + (targetPitch - (this.catPitch || 0)) * Math.min(1, dt * (grounded ? 18 : 5));
     root.rotation.order = 'YXZ';
-    root.rotation.set(this.catPitch, yaw, 0);
+    root.rotation.set(this.catPitch + (r.airborne ? r.flipSpin : 0), yaw, 0);
 
     // 商店预览：原地转圈展示
     if (this.mode === 'hub' && this.previewSpin) root.rotation.y = yaw + t * 1.2;
