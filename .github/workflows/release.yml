@@ -142,12 +142,13 @@ jobs:
       - name: Create Release (draft or published)
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           VER: ${{ needs.validate.outputs.version }}
           SHA: ${{ needs.validate.outputs.sha }}
           MODE: ${{ inputs.mode }}
         run: |
           set -euo pipefail
-          FLAGS=(--target "$SHA" --title "v${VER}" --notes-file release-assets/RELEASE_NOTES.md)
+          FLAGS=(--repo "$GH_REPO" --target "$SHA" --title "v${VER}" --notes-file release-assets/RELEASE_NOTES.md)
           if [[ "$MODE" == "draft" ]]; then
             FLAGS+=(--draft)
           fi

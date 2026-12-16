@@ -122,9 +122,9 @@ for (const item of eligible) {
     console.log(`Issue #${item.issue} 已存在 v${version} 回访评论，跳过重复发言`);
   }
 
-  // 更新标签：移除 status:pending-release，标记 status:released
+  // 更新标签：清理旧的 status:* 状态标签，统一标记为 status:released
   const curLabels = (issue.labels || []).map((l) => (typeof l === 'string' ? l : l.name));
-  const nextLabels = [...new Set(curLabels.filter((n) => n !== 'status:pending-release').concat('status:released'))];
+  const nextLabels = [...new Set(curLabels.filter((n) => !n.startsWith('status:')).concat('status:released'))];
   const shouldClose = item.status === 'resolved' && item.closeOnRelease === true && issue.state === 'open';
   const patchBody = shouldClose ? { labels: nextLabels, state: 'closed', state_reason: 'completed' } : { labels: nextLabels };
 
