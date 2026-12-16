@@ -8,7 +8,7 @@
 // 这个类不直接画界面：局内界面（hud）由外部传进来，这里只负责告诉它发生了什么。
 // =============================================================
 import * as THREE from '../../vendor/three.module.min.js';
-import { SLING, REWARD, CAT_SKINS, SKI_SKINS, JOY, getStats, deg, slingTier } from '../core/config.js';
+import { SLING, runReward, CAT_SKINS, SKI_SKINS, JOY, getStats, deg, slingTier } from '../core/config.js';
 import { getLevel, LEVEL_COUNT } from '../core/levels.js';
 import { buildTrackData } from '../core/trackdata.js';
 import { createRun, launch, stepRun, useRocket, useMagnet } from '../core/physics.js';
@@ -240,6 +240,8 @@ export class Game {
     this.run = createRun(this.track, this.level, this.stats, { shield: false });
     this.run.s = SLING.startS;
     this.run.d = 0;
+    this.nextSign = 0;
+    this.underCover = 0;
     this.itemState = {
       rocket: { show: false, count: 0, active: 0, used: false },
       magnet: { show: false, count: 0, active: 0, used: false },
@@ -433,6 +435,7 @@ export class Game {
     this.pull.power = 0;
     this.hud.setPower(0);
     this.hud.setPhase('slide');
+    if (this.level.avalanche) this.hud.toast('雪崩来了，保持速度！', 'bad');
     this.refreshItems();
     sfx.launch();
     // 发射时扬起一阵雪
@@ -530,6 +533,7 @@ export class Game {
     const r = this.run;
     if (this.mode === 'slide') {
       this.hud.update(r, SLING.startS);
+      this.showRouteSign();
       this.refreshItems();
       updateSlide(r.airborne || r.ended ? 0 : r.v, r.surface);
     }
@@ -542,6 +546,18 @@ export class Game {
         this.onEnd(res);
       }
     }
+  }
+
+  /** 按行进速度预告分岔；离开关卡、重开或倒计时结束后不残留异步提示。 */
+  showRouteSign() {
+    const run = this.run;
+    const deck = this.level.structures[this.nextSign];
+    if (!deck || deck.s0 - run.s > Math.max(40, run.v * 1.9)) return;
+    this.nextSign++;
+    const side = deck.d < 0 ? '左' : '右';
+    if (deck.h < 0.12) this.hud.toast(`靠${side}走木桥！`, 'gold');
+    else if (deck.rise && deck.type === 'roof') this.hud.toast(`${side}侧雪坡可上屋顶`, 'good');
+    else if (deck.rise) this.hud.toast(`${side}侧高道 · 另一侧缓行`, 'good');
   }
 
   /**
@@ -588,12 +604,19 @@ export class Game {
         break;
       case 'land': {
         // 冲击越大，震屏和扬雪越明显；轻轻落地几乎没有震动
+        this.trail.reset();
         const k = Math.min(1, (e.v || 0) / 8);
         if (k > 0.15) sfx.land();
         this.shake = Math.max(this.shake, 0.3 * k);
-        this.particles.emit(this.track.toWorld(r.s, r.d, 0.1, this.tmp2), { n: Math.round(4 + 16 * k), speed: 4, up: 2, size: 0.35, life: 0.7 });
+        if (e.perfect) this.hud.toast('完美落地！', 'gold');
+        this.particles.emit(this.track.toWorld(r.s, r.d, r.h + 0.1, this.tmp2), { n: Math.round(4 + 16 * k), speed: 4, up: 2, size: 0.35, life: 0.7 });
         break;
       }
+      case 'avalanche':
+        this.shake = 0.65;
+        this.hud.toast('被雪崩追上了！', 'bad');
+        this.particles.emit(catPos, { n: 55, speed: 8, up: 5, size: 1.1, life: 1 });
+        break;
       case 'fall':
         sfx.fall();
         this.hud.toast('掉下去了！', 'bad');
@@ -633,13 +656,9 @@ export class Game {
     const stars = finished ? r.fishCount : 0;
     const prev = save.stars[id] || 0;
     const newStars = Math.max(0, stars - prev);
-    const raw =
-      dist * REWARD.perMeter +
-      r.coinCount * REWARD.coinValue +
-      r.fishCount * REWARD.fishValue +
-      (finished ? REWARD.finishBase + id * REWARD.finishPerLevel : 0) +
-      newStars * REWARD.firstStarBonus;
-    const coins = Math.round(raw * this.stats.coinMul);
+    // 实际结算与金币平衡模拟共用同一个计价函数。
+    const coins = runReward({ dist, id, finished, newStars, coinCount: r.coinCount, fishCount: r.fishCount,
+      perfectCount: r.perfectCount, coinMul: this.stats.coinMul });
     addCoins(coins);
     // 每日任务统计
     this.task('coins', r.coinCount);
@@ -660,6 +679,7 @@ export class Game {
       total: Math.round(total),
       coinCount: r.coinCount,
       fishCount: r.fishCount,
+      perfectCount: r.perfectCount,
       stars,
       newStars,
       coins,
@@ -696,7 +716,9 @@ export class Game {
     // —— 贴合路面的前后倾角：雪橇要顺着坡面，否则在起伏路上板头/板尾会插进雪里 ——
     //   在猫前后各 0.7 米处取路面高度，算出坡面倾角（正 = 前方高、抬头）
     const ca = Math.cos(rel), sa = Math.sin(rel);
-    const groundY = (ss, dd) => this.track.heightAt(ss) + this.world.rampOffset(ss, dd);
+    // 雪板与影子使用角色真正站立的那一层，不跨屋檐去采样下方的街道。
+    const contact = grounded ? { id: r.surfaceId, h: vis } : this.track.groundAt(s, d, h);
+    const groundY = (ss, dd) => this.track.heightAt(ss) + this.track.surfaceHeight(ss, dd, contact?.id) + this.world.rampOffset(ss, dd);
     const terrainPitch = Math.atan2(groundY(s + ca * 0.7, d + sa * 0.7) - groundY(s - ca * 0.7, d - sa * 0.7), 1.4);
     // 空中：身体顺着飞行轨迹微微抬头/低头
     const targetPitch = grounded ? terrainPitch : Math.max(-0.5, Math.min(0.5, Math.atan2(r.vy, Math.max(4, r.v)) * 0.6));
@@ -778,21 +800,21 @@ export class Game {
     }
 
     // —— 影子：贴地，跳得越高越淡越小 ——
-    const groundH = grounded ? this.world.rampOffset(s, d) : 0;
+    const groundH = contact?.h ?? 0;
     this.track.toWorld(s, d, groundH + 0.05, this.shadow.position);
-    const sh = Math.max(0.3, 1 - h * 0.12);
+    const sh = Math.max(0.3, 1 - (h - groundH) * 0.12);
     this.shadow.scale.setScalar(sh);
-    this.shadow.material.opacity = r.falling ? 0 : sh;
+    this.shadow.material.opacity = r.falling || !contact ? 0 : sh;
     this.shadow.rotation.order = 'YXZ';
     this.shadow.rotation.set(terrainPitch, yaw, 0); // 影子也顺着坡面倾斜，避免半截埋进雪里
 
     // —— 滑行特效：雪橇划痕、转弯扬雪、火箭尾焰粒子、侧风雪雾 ——
     if (this.mode === 'slide' && !this.paused) {
-      if (grounded && !r.falling && groundH === 0) {
-        this.trail.push(this.track.toWorld(s, d, 0, this.tmp2), yaw);
+      if (grounded && !r.falling) {
+        this.trail.push(this.track.toWorld(s, d, groundH, this.tmp2), yaw);
         if (Math.abs(r.a) > 0.25 && r.v > 6 && Math.random() < 0.6) {
           const side = Math.sign(r.a);
-          this.track.toWorld(s, d + side * 0.4, 0.1, this.tmp2);
+          this.track.toWorld(s, d + side * 0.4, groundH + 0.1, this.tmp2);
           this.particles.emit(this.tmp2, { n: 2, speed: 2.5, up: 2.5, size: 0.3, life: 0.5 });
         }
         if (r.surface === 'deep' && r.v > 2 && Math.random() < 0.5) {
@@ -919,10 +941,27 @@ export class Game {
       tr.toWorld(SLING.startS + 16, p.d * 0.2, 0.2, this.camLookTarget);
       k = 3;
     } else {
-      const h = Math.max(r.h, -3); // 坠落时相机不跟着掉下去
-      tr.toWorld(r.s - 7.2, r.d * 0.55, h * 0.6 + 3.7, this.camPosTarget);
-      tr.toWorld(r.s + 10, r.d * 0.7, h * 0.5 + 0.4, this.camLookTarget);
-      k = 6;
+      // 提前收近镜头，直到镜头本身离开洞口才拉远。房屋旁保持同侧，避免视线穿墙。
+      const speed = Math.min(1, r.v / 46);
+      const cover = this.level.structures.find((deck) => deck.s0 < r.s + 12 + r.v * 0.35 && deck.s1 > r.s - 16 &&
+        deck.h > 2 && r.h < deck.h - 0.5 && Math.abs(r.d - deck.d) < deck.w / 2 + 1.5);
+      this.underCover += (Number(!!cover) - this.underCover) * (1 - Math.exp(-dt * 8));
+      const back = 6.6 + 3.1 * speed - 3.4 * this.underCover;
+      const look = 8 + 8 * speed - 4 * this.underCover;
+      const height = Math.max(-3, r.h);
+      const cameraD = r.d * (0.76 + this.underCover * 0.24);
+      const lift = 3.6 + 1.45 * speed - 2.2 * this.underCover;
+      tr.toWorld(r.s - back, cameraD, lift, this.camPosTarget);
+      tr.toWorld(r.s + look, r.d * 0.88, 0.45, this.camLookTarget);
+      // 飞过山谷时按世界高度跟随，不让身后陡坡或脚下突然变深的山谷把镜头拉走。
+      const feet = tr.heightAt(r.s) + height;
+      const ceiling = tr.ceilingAt(r.s - back, cameraD, height);
+      const behind = tr.heightAt(r.s - back);
+      this.camPosTarget.y = Math.min(behind + ceiling - 0.55, Math.max(behind + lift, feet + lift));
+      if (r.surfaceId != null) this.camPosTarget.y = Math.max(this.camPosTarget.y, behind + height + lift);
+      const horizon = this.camLookTarget.y + (r.surfaceId != null ? height : 0);
+      this.camLookTarget.y = Math.min(feet + 4.5, Math.max(feet - 5.5, horizon));
+      k = 7 + 4 * speed + 4 * this.underCover;
     }
     const f = 1 - Math.exp(-k * dt);
     this.camera.position.lerp(this.camPosTarget, f);

@@ -11,7 +11,9 @@
     "build:douyin": "node tools/build-minigame.mjs douyin",
     "check": "node tools/build-minigame.mjs --check && node tools/check-offline.mjs",
     "check:offline": "node tools/check-offline.mjs",
-    "check:levels": "node tools/check-levels.mjs"
+    "check:levels": "node tools/check-levels.mjs",
+    "check:terrain": "node tools/check-terrain.mjs",
+    "check:progression": "node tools/check-progression.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

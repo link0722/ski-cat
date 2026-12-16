@@ -58,12 +58,16 @@ export const ITEM_FX = {
   magnetTime: 15, // 磁铁持续时间
 };
 
-/** 四项永久升级的定义 */
+/** 核心三项每章各升三级，收入独立成长，每级多得 1.5%，最多多得 30%。 */
+const CORE_MAX = 30;
+const INCOME_STEP = 0.015;
+
+/** 四项永久升级的定义：起价、每级固定涨价和后期的二次增量。 */
 export const UPGRADES = {
-  sling: { name: '弹弓', desc: '发射速度更快', max: 10, baseCost: 60, growth: 1.5 },
-  ski: { name: '雪橇', desc: '更滑、极速更高', max: 10, baseCost: 60, growth: 1.5 },
-  handling: { name: '操控', desc: '转向更灵敏', max: 10, baseCost: 50, growth: 1.5 },
-  income: { name: '收入', desc: '金币倍率提升', max: 10, baseCost: 100, growth: 1.55 },
+  sling: { name: '弹弓', desc: '发射速度更快', max: CORE_MAX, baseCost: 415, step: 26, curve: 1 },
+  ski: { name: '雪橇', desc: '更滑、极速更高', max: CORE_MAX, baseCost: 415, step: 26, curve: 1 },
+  handling: { name: '操控', desc: '转向更灵敏', max: CORE_MAX, baseCost: 385, step: 26, curve: 1 },
+  income: { name: '收入', desc: '金币倍率提升', max: 20, baseCost: 330, step: 55, curve: 0 },
 };
 export const UPGRADE_KEYS = ['sling', 'ski', 'handling', 'income'];
 
@@ -73,42 +77,68 @@ export const UPGRADE_KEYS = ['sling', 'ski', 'handling', 'income'];
  * @param {number} lvl 当前等级
  */
 export function upgradeCost(key, lvl) {
-  const u = UPGRADES[key];
-  return Math.round((u.baseCost * Math.pow(u.growth, lvl)) / 5) * 5;
+  const { baseCost, step, curve } = UPGRADES[key];
+  // 按章节预算缓慢涨价，避免旧版指数定价在三十级时要求反复刷关。
+  return Math.round((baseCost + step * lvl + curve * lvl * lvl) / 5) * 5;
+}
+
+/** 本关开跑前的三项统一推荐等级：第 1、8、14、20 关分别为 0、1、2、3，换章不跳级。 */
+export function recommendedLevel(id) {
+  const index = Math.max(0, Math.floor(id) - 1);
+  const chapter = Math.floor(index / PER_CHAPTER);
+  const progress = (index % PER_CHAPTER) / (PER_CHAPTER - 1);
+  return Math.min(CORE_MAX, chapter * 3 + Math.floor(progress * 3));
 }
 
 /**
  * 根据升级等级换算出本局实际使用的手感参数
- * @param {{sling:number, ski:number, handling:number, income:number}} upg
+ * @param {{sling:number, ski:number, handling:number, income?:number}} upg
  */
 export function getStats(upg) {
-  const mu = 0.07 - upg.ski * 0.0045; // 雪面摩擦系数
-  const vCap = 24 + upg.ski * 2.2; // 极限速度（在参考坡度上）
+  // 以满级比例平滑插值，保留原操控手感和摩擦端点；模拟器可以省略收入。
+  const sling = upg.sling / CORE_MAX;
+  const ski = upg.ski / CORE_MAX;
+  const handling = upg.handling / CORE_MAX;
+  const income = Math.min(UPGRADES.income.max, Math.max(0, upg.income ?? 0));
+  const mu = 0.07 - ski * 0.045; // 雪面摩擦系数
+  const vCap = 24 + ski * 24; // 极限速度（在参考坡度上）
   // 空气阻力系数：保证在参考坡度上 重力分量 - 摩擦 = 阻力 时，速度正好是 vCap
   const dragK = (PHYS.G * (PHYS.refSlope - mu)) / (vCap * vCap);
   return {
-    launchMax: 16 + upg.sling * 2.4, // 拉满弹弓的发射速度
+    launchMax: 16 + sling * 24, // 拉满弹弓的发射速度
     mu,
     vCap,
     dragK,
-    maxAngle: deg(34 + upg.handling * 2), // 最大侧身角
+    maxAngle: deg(34 + handling * 20), // 最大侧身角
     // 转身速度（弧度/秒）：约 0.1 秒就能从正中转到最大角度，保证“跟手”
-    turnRate: 6.5 + upg.handling * 0.45,
-    grip: 18 + upg.handling * 1.2, // 抓地力（运动方向追随朝向的速度，越大越不拖泥带水）
-    iceGrip: 1.4 + upg.handling * 0.25, // 冰面抓地力
-    coinMul: 1 + upg.income * 0.15, // 金币倍率
+    turnRate: 6.5 + handling * 4.5,
+    grip: 18 + handling * 12, // 抓地力（运动方向追随朝向的速度，越大越不拖泥带水）
+    iceGrip: 1.4 + handling * 2.5, // 冰面抓地力
+    coinMul: 1 + income * INCOME_STEP, // 金币倍率
   };
 }
 
 /** 结算金币规则 */
 export const REWARD = {
-  perMeter: 0.3, // 每米距离
+  perMeter: 0.2, // 每米距离
   coinValue: 2, // 每枚金币
-  fishValue: 15, // 每条鱼干
-  finishBase: 40, // 过关基础奖励
-  finishPerLevel: 15, // 每往后一关多给
-  firstStarBonus: 30, // 每颗“新获得”的星额外奖励
+  fishValue: 12, // 每条鱼干
+  perfectValue: 15, // 每次完美落地
+  finishBase: 60, // 过关基础奖励
+  finishPerLevel: 1, // 每往后一关多给
+  firstStarBonus: 20, // 每颗“新获得”的星额外奖励
 };
+
+/** 计算单局实际入账金币，不修改存档。中途结束仍保留里程、拾取和完美落地奖励。 */
+export function runReward({ dist = 0, coinCount = 0, fishCount = 0, finished = false, id = 1, newStars = 0, perfectCount = 0, coinMul = 1 }) {
+  const earned = dist * REWARD.perMeter + coinCount * REWARD.coinValue +
+    fishCount * REWARD.fishValue + perfectCount * REWARD.perfectValue;
+  // 新星只在完成关卡时结算，重玩时由调用方传入本次新增星数。
+  const bonus = finished ? REWARD.finishBase + id * REWARD.finishPerLevel + newStars * REWARD.firstStarBonus : 0;
+  // 全部奖励合计后只乘一次收入倍率、取整一次。
+  const multiplier = Math.min(1 + UPGRADES.income.max * INCOME_STEP, Math.max(1, coinMul));
+  return Math.max(0, Math.round((earned + bonus) * multiplier));
+}
 
 /** 道具商店 */
 export const ITEMS = {
@@ -203,7 +233,7 @@ export const CHAPTERS = [
 export const PER_CHAPTER = 20;
 
 /**
- * 弹弓外观分级：弹弓升级等级达到 min 后换成对应样式
+ * 弹弓外观分级：min 保留模型使用的 0~10 档位标识，实际等级由 slingTier 换算。
  *   post 木桩主色，cap 顶部颜色，band 加固箍颜色（null=没有），rope 绳子颜色，glow 是否发光
  */
 export const SLING_TIERS = [
@@ -216,13 +246,14 @@ export const SLING_TIERS = [
 ];
 
 /**
- * 根据等级取弹弓外观
- * @param {number} lvl 弹弓升级等级
+ * 按升级进度取外观和品阶：核心每 6 级、收入每 4 级进一阶。
+ * @param {number} lvl 当前等级
+ * @param {number} max 对应升级项的满级等级
  */
-export function slingTier(lvl) {
-  let t = SLING_TIERS[0];
-  for (const x of SLING_TIERS) if (lvl >= x.min) t = x;
-  return t;
+export function slingTier(lvl, max = CORE_MAX) {
+  const last = SLING_TIERS.length - 1;
+  const index = Math.floor(lvl * last / max);
+  return SLING_TIERS[Math.max(0, Math.min(last, index))];
 }
 
 /**

@@ -51,6 +51,9 @@ function routeOf(id) {
     y0,
     x1,
     y1,
+    finishS: level.finishS,
+    // 标出高低分岔和必须提前选边的木桥，不把建筑投影误当作平地。
+    decks: level.structures.filter((deck) => deck.rise || deck.h < 0.12),
     /** 把赛道上的位置换算成这套坐标 */
     at: (s, d) => {
       tr.toWorld(s, d, 0, tmp);
@@ -96,6 +99,20 @@ export function drawRoute(c, id, x, y, w, h, o = {}) {
   c.stroke();
 
   if (!o.plain) {
+    for (const deck of r.decks) {
+      const [startX, startY] = put(...r.at(deck.s0, 0));
+      const [endX, endY] = put(...r.at(deck.s1, 0));
+      const side = Math.sign(deck.d);
+      c.beginPath();
+      c.moveTo(startX, startY);
+      if (deck.rise) {
+        // 小地图上夸大横向分离，避免两条实际只差三四米的线重合。
+        c.quadraticCurveTo((startX + endX) / 2, (startY + endY) / 2 - side * 8, endX, endY);
+      } else c.lineTo(endX, endY);
+      c.strokeStyle = deck.rise ? '#ffb32d' : '#92542a';
+      c.lineWidth = deck.rise ? 1.6 : 2.8;
+      c.stroke();
+    }
     // 起点：白心圆点
     const [sx, sy] = put(r.x[0], r.y[0]);
     c.beginPath();
@@ -106,7 +123,7 @@ export function drawRoute(c, id, x, y, w, h, o = {}) {
     c.strokeStyle = o.color || '#1e88e5';
     c.stroke();
     // 终点：一面小旗
-    const [fx, fy] = r.at(getLevel(id).finishS, 0);
+    const [fx, fy] = r.at(r.finishS, 0);
     const [ex, ey] = put(fx, fy);
     c.beginPath();
     c.moveTo(ex + 0.5, ey + 3.5);

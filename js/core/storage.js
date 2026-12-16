@@ -3,12 +3,12 @@
 // 所有进度都在一个对象里，读写都走这里，方便以后改结构。
 // 存到哪里（浏览器 localStorage、小游戏同步存储）由平台层决定，这里不关心。
 // =============================================================
-import { STARTER, UPGRADE_KEYS, ITEM_KEYS } from './config.js';
+import { STARTER, UPGRADES, UPGRADE_KEYS, ITEM_KEYS } from './config.js';
 import { platform } from '../platform/index.js';
 
 const SAVE_KEY = 'skicat.save.v1'; // 存档的存储位置。名字带 v1 但不要改：改了老玩家就找不到自己的进度了
 /** 存档结构的版本号：以后调整存档结构时加 1，并在 migrate() 里写从旧版本迁移的办法 */
-const SAVE_VERSION = 2;
+const SAVE_VERSION = 3;
 
 /** 生成一份全新的默认存档 */
 function defaultSave() {
@@ -38,8 +38,9 @@ function defaultSave() {
 function migrate(raw) {
   const d = defaultSave();
   const s = { ...d, ...raw };
-  // 最早期（v2 之前）的存档没有 version 字段：字段结构完全一样，补上版本号就算迁移完成
-  s.version = SAVE_VERSION;
+  // 无版本号的早期存档也使用旧的十级制；必须先读原版本，再写新版本。
+  const version = Number(raw.version) || 1;
+  s.version = Math.max(version, SAVE_VERSION);
   s.upgrades = { ...d.upgrades, ...(raw.upgrades || {}) };
   s.items = { ...d.items, ...(raw.items || {}) };
   s.carry = { ...d.carry, ...(raw.carry || {}) };
@@ -49,8 +50,12 @@ function migrate(raw) {
   s.daily = { ...d.daily, ...(raw.daily || {}) };
   s.signin = { ...d.signin, ...(raw.signin || {}) };
   s.redeemed = Array.isArray(raw.redeemed) ? raw.redeemed : [];
-  // 数值兜底，防止出现 NaN
-  UPGRADE_KEYS.forEach((k) => (s.upgrades[k] = Math.max(0, s.upgrades[k] | 0)));
+  // v3 只换算一次，先清理旧等级再按新上限截断，避免异常值越界。
+  for (const key of UPGRADE_KEYS) {
+    const level = Math.max(0, Math.floor(s.upgrades[key]) || 0);
+    const scale = version < 3 ? (key === 'income' ? 2 : 3) : 1;
+    s.upgrades[key] = Math.min(UPGRADES[key].max, level * scale);
+  }
   ITEM_KEYS.forEach((k) => (s.items[k] = Math.max(0, s.items[k] | 0)));
   s.coins = Math.max(0, Math.floor(s.coins) || 0);
   return s;
@@ -63,20 +68,31 @@ export const save = load();
 function load() {
   try {
     const txt = platform.storageGet(SAVE_KEY);
-    if (txt) return migrate(JSON.parse(txt));
+    if (txt) {
+      const raw = JSON.parse(txt);
+      const data = migrate(raw);
+      // 在同一次写入中保存版本和等级，不等玩家下次消费或结算。
+      if (raw.version !== data.version) writeSave(data);
+      return data;
+    }
   } catch (e) {
     console.warn('读取存档失败，使用新存档', e);
   }
   return defaultSave();
 }
 
-/** 把当前存档写回本地存储 */
-export function persist() {
+/** 初次加载迁移时全局 save 尚未初始化，直接写入传入的存档，写失败也保留内存进度。 */
+function writeSave(data) {
   try {
-    platform.storageSet(SAVE_KEY, JSON.stringify(save));
+    platform.storageSet(SAVE_KEY, JSON.stringify(data));
   } catch (e) {
     console.warn('保存存档失败', e);
   }
+}
+
+/** 把当前存档写回本地存储 */
+export function persist() {
+  writeSave(save);
 }
 
 /** 清空进度，恢复成新存档 */

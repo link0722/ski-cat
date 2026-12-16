@@ -6,7 +6,7 @@
 // =============================================================
 import {
   UPGRADES, UPGRADE_KEYS, upgradeCost, ITEMS, ITEM_KEYS, CAT_SKINS, SKI_SKINS, CHAPTERS,
-  SLING_TIERS, slingTier, REDEEM_CODES,
+  SLING_TIERS, slingTier, recommendedLevel, REDEEM_CODES,
 } from '../core/config.js';
 import { LEVEL_COUNT, PER_CHAPTER } from '../core/levels.js';
 import { save, persist, totalStars, resetSave, canAfford, spend, coinText } from '../core/storage.js';
@@ -63,16 +63,39 @@ const UPG_BTN = { sling: ['#ff6b6b', '#e53935'], ski: ['#4fc3f7', '#1e88e5'], ha
 const PIP_ON = { sling: '#ff5252', ski: '#40c4ff', handling: '#69f0ae', income: '#ffd740' };
 
 /** 结算弹窗的标题 */
-const REASON_TEXT = { finish: '到达终点！', stop: '没能滑到终点', fall: '掉下去了！' };
+const REASON_TEXT = { finish: '到达终点！', stop: '没能滑到终点', fall: '掉下去了！', avalanche: '被雪崩追上了！' };
 
-/**
- * 升级等级对应的“品阶”（0~5），和弹弓外观分级的门槛一致
- * @param {number} lvl 升级等级
- */
-function tierIndex(lvl) {
-  let t = 0;
-  SLING_TIERS.forEach((x, i) => lvl >= x.min && (t = i));
-  return t;
+/** 只推荐未达本关目标的核心项，收入不影响闯关推荐。 */
+function needsUpgrade(key, target) {
+  return key !== 'income' && save.upgrades[key] < target;
+}
+
+/** 优先解释失败原因，再提示本关或下一关尚未达标的核心升级。 */
+function resultTip(result) {
+  const next = result.finished && !result.isLast;
+  const target = recommendedLevel(result.levelId + (next ? 1 : 0));
+  const missing = UPGRADE_KEYS.filter((key) => needsUpgrade(key, target));
+  const names = missing.map((key) => UPGRADES[key].name).join('、');
+  const advice = names ? `${next ? '下一关' : '本关'}推荐：${names}升至 ${target} 级` : '';
+  if (result.reason === 'avalanche') return `雪崩逼近，避开障碍，保持速度！${advice}`;
+  if (result.reason === 'fall') return `观察金币的走向，提前选好木桥！${advice}`;
+  if (advice) return advice;
+  if (!result.finished) return '用金币升级弹弓和雪橇，就能滑得更远！';
+  return result.stars < 3 ? '吃到全部 3 条小鱼干就能拿满三星！' : '完美！三星通关！';
+}
+
+/** 按十个章节画刻度，核心每格三级、收入每格两级，未满一格时按比例填充。 */
+function drawUpgradeProgress(ctx, key, level, left, top, width) {
+  const count = CHAPTERS.length;
+  const gap = 2;
+  const cellWidth = (width - gap * (count - 1)) / count;
+  const progress = level * count / UPGRADES[key].max;
+  for (let index = 0; index < count; index++) {
+    const start = left + index * (cellWidth + gap);
+    const fill = Math.min(1, progress - index);
+    box(ctx, start, top, cellWidth, 7, 2, '#1d3866');
+    if (fill > 0) box(ctx, start, top, cellWidth * fill, 7, 2, PIP_ON[key]);
+  }
 }
 
 export class UI {
@@ -228,7 +251,14 @@ export class UI {
     const ch = CHAPTERS[Math.floor((id - 1) / PER_CHAPTER)];
     const titleH = short ? 36 : 44;
     text(c, `关卡 ${id}`, W / 2, st.T + 56 + titleH / 2, { size: short ? 30 : 38 });
-    pill(c, W / 2, st.T + 56 + titleH + 17, [{ t: 'emoji', s: ch.icon, size: 16 }, { t: 'gap', size: 4 }, { t: 'text', s: `地图${ch.id} · ${ch.name}`, size: 14 }], { h: 26, bg: 'rgba(20, 35, 60, .45)' });
+    // 复用地图胶囊，矮屏也能看到推荐等级，不占用发射区域。
+    const target = recommendedLevel(id);
+    const behind = UPGRADE_KEYS.some((key) => needsUpgrade(key, target));
+    pill(c, W / 2, st.T + 56 + titleH + 17, [
+      { t: 'emoji', s: ch.icon, size: 16 }, { t: 'gap', size: 4 },
+      { t: 'text', s: `${ch.name} · 难度 ${this.game.level.rating}`, size: 14 }, { t: 'gap', size: 10 },
+      { t: 'text', s: `核心推荐 ${target} 级`, size: 12, color: behind ? '#ffe082' : '#b9ffdc' },
+    ], { h: 26, bg: 'rgba(20, 35, 60, .75)' });
 
     // —— 左侧一列按钮：每日、选关、商店、设置 ——
     const btns = [['📅', '每日', () => this.openDaily()], ['🗺️', '选关', () => this.openLevels()], ['🛍️', '商店', () => this.openShop()], ['⚙️', '设置', () => this.openSettings()]];
@@ -308,45 +338,47 @@ export class UI {
     const lv = save.upgrades[k];
     const max = lv >= u.max;
     const cost = max ? 0 : upgradeCost(k, lv);
-    const ti = tierIndex(lv);
+    const tier = slingTier(lv, u.max);
+    const ti = SLING_TIERS.indexOf(tier);
     const style = TIER_STYLE[ti];
     const ix = x + 5, iw = w - 10; // 图标格子和按钮的左右范围
     const iconH = (iw - 3) / (short ? 2.2 : 1.5);
-    const btnH = max ? 36 : 38;
+    const btnH = 38;
     const headY = y + 19;
     const iconY = y + 33;
     const descH = short ? 0 : 14;
     const pipsY = iconY + iconH + descH + 4;
     const btnY = pipsY + 7 + 5;
-    const h = btnY + btnH + 9;
+    // 高度与卡片在屏幕上的位置无关；测量时不绘制，也不注册点击区域。
+    const h = btnY - y + btnH + 9;
+    if (!L) return h;
+    const recommended = needsUpgrade(k, recommendedLevel(this.game.levelId));
 
     // —— 卡片 ——
     box(c, x, y, w, h, 14, style.bg || ['#5d8fd0', '#3c66a6'], { border: 3, borderColor: style.border, shadow: 'rgba(0, 0, 0, .2)' });
-    // 名称 + 等级圆点
-    const nameW = measure(c, u.name, 15);
-    const nx = x + w / 2 - (nameW + 26) / 2;
-    text(c, u.name, nx, headY, { size: 15, outline: false, align: 'left' });
-    circle(c, nx + nameW + 15, headY, 11, '#1d3866');
-    text(c, String(lv), nx + nameW + 15, headY, { size: 12, outline: false });
+    // 窄屏为两位数等级和不同上限留出空间。
+    const nameSize = iw < 72 ? 12 : 14;
+    const levelSize = iw < 72 ? 10 : 12;
+    const label = `${lv}/${u.max}`;
+    const badgeW = measure(c, label, levelSize) + 6;
+    const badgeX = ix + iw - badgeW;
+    text(c, u.name, ix, headY, { size: nameSize, outline: false, align: 'left' });
+    box(c, badgeX, headY - 9, badgeW, 18, 9, '#1d3866');
+    text(c, label, badgeX + badgeW / 2, headY, { size: levelSize, color: recommended ? '#ffe082' : '#ffffff', outline: false });
 
     // —— 图标格子（弹弓的图标会跟着外观进化）——
     box(c, ix, iconY, iw, iconH, 10, style.icon || ['#ffffff', '#dcebfa']);
-    upgradeIcon(c, k, ix + iw / 2, iconY + iconH / 2, Math.min(iw * 0.8, iconH * 0.9), slingTier(lv));
+    upgradeIcon(c, k, ix + iw / 2, iconY + iconH / 2, Math.min(iw * 0.8, iconH * 0.9), tier);
     if (ti > 0) {
       // 品阶角标
       const tagW = measure(c, TIER_NAMES[ti], 9) + 10;
       box(c, ix + iw - tagW - 3, iconY + 3, tagW, 15, 6, style.tag);
       text(c, TIER_NAMES[ti], ix + iw - tagW / 2 - 3, iconY + 11, { size: 9, outline: false });
     }
-    if (!short) text(c, k === 'sling' ? slingTier(lv).name : u.desc, x + w / 2, iconY + iconH + 7, { size: 10, outline: false, weight: 700, color: 'rgba(255, 255, 255, .88)' });
+    if (!short) text(c, k === 'sling' ? tier.name : u.desc, x + w / 2, iconY + iconH + 7, { size: 10, outline: false, weight: 700, color: 'rgba(255, 255, 255, .88)' });
 
     // —— 等级刻度 ——
-    const pipGap = 2;
-    const pw = Math.min(8, (iw - pipGap * (u.max - 1)) / u.max);
-    const pipTotal = pw * u.max + pipGap * (u.max - 1);
-    for (let i = 0; i < u.max; i++) {
-      box(c, x + w / 2 - pipTotal / 2 + i * (pw + pipGap), pipsY, pw, 7, 2, i < lv ? PIP_ON[k] : '#1d3866');
-    }
+    drawUpgradeProgress(c, k, lv, ix, pipsY, iw);
 
     // —— 升级按钮 ——
     c.save();
@@ -357,7 +389,7 @@ export class UI {
     } else {
       box(c, ix, btnY, iw, btnH, 10, 'rgba(0, 0, 0, .3)'); // 底边
       box(c, ix, btnY, iw, btnH - 4, 10, UPG_BTN[k]);
-      text(c, '升级', x + w / 2, btnY + 9, { size: 14 });
+      text(c, recommended ? '优先升级' : '升级', x + w / 2, btnY + 9, { size: recommended ? 12 : 14 });
       const costW = 13 + 2 + measure(c, String(cost), 13);
       coin(c, x + w / 2 - costW / 2 + 6.5, btnY + 25, 6.5);
       text(c, String(cost), x + w / 2 - costW / 2 + 15, btnY + 25, { size: 13, align: 'left' });
@@ -1016,13 +1048,7 @@ export class UI {
     this.hud.show(false);
     const kit = this.kit;
     const state = { on: 0 }; // 已经点亮的星星数
-    const tip = r.finished
-      ? r.stars < 3
-        ? '吃到全部 3 条小鱼干就能拿满三星！'
-        : '完美！三星通关！'
-      : r.reason === 'fall'
-        ? '冲上跳台前速度要够快，也可以升级弹弓、雪橇或带上火箭'
-        : '用金币升级弹弓和雪橇，就能滑得更远！';
+    const tip = resultTip(r);
     const m = this.openModal((c, cw, L) => {
       let y = 26;
       text(c, REASON_TEXT[r.reason] || '本局结束', cw / 2, y, { size: 28 });
@@ -1036,12 +1062,14 @@ export class UI {
         y += 54 + 10;
       }
       // 三行数据
-      const rows = [['滑行距离', `${r.dist} / ${r.total} 米`], ['金币', `×${r.coinCount}`], ['小鱼干', `${r.fishCount} / 3`]];
+      const pickups = r.perfectCount ? `金币 ×${r.coinCount} · 完美落地 ×${r.perfectCount}` : `金币 ×${r.coinCount}`;
+      const rows = [['滑行距离', `${r.dist} / ${r.total} 米`], ['奖励', pickups], ['小鱼干', `${r.fishCount} / 3`]];
       box(c, 0, y, cw, 97, 14, 'rgba(0, 0, 0, .18)');
       rows.forEach(([a, b], i) => {
         const ry = y + 12 + 14 + i * 27;
         text(c, a, 14, ry, { size: 16, outline: false, weight: 800, align: 'left' });
-        text(c, b, cw - 14, ry, { size: 16, outline: false, weight: 800, align: 'right' });
+        const valueSize = Math.min(16, Math.floor(16 * (cw - 42 - measure(c, a, 16)) / Math.max(1, measure(c, b, 16))));
+        text(c, b, cw - 14, ry, { size: valueSize, outline: false, weight: 800, align: 'right' });
       });
       y += 97 + 12 + 17;
       // 这一局赚到的金币

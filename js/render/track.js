@@ -8,6 +8,7 @@ import * as THREE from '../../vendor/three.module.min.js';
 import { SLING, PHYS, slingTier } from '../core/config.js';
 import { save } from '../core/storage.js';
 import { obstacleD } from '../core/physics.js';
+import { buildAdventure } from './adventure.js';
 import {
   flatMat, InstancedSet, treeParts, rockParts, mountainParts, coinParts, createFish, createSnowman,
   createSnowball, createSlingPosts, createFinishGate, boostTexture, moundParts, createFlag,
@@ -40,6 +41,7 @@ export class World {
     this.root = new THREE.Group();
     this.night = !!level.chapter.night;
     this.theme = level.chapter; // 章节主题（树、石头、远山的配色）
+    this.hasBanks = level.sections?.some((section) => section.type === 'halfPipe');
     this._v = new THREE.Vector3();
     this._m = new THREE.Matrix4();
     this._q = new THREE.Quaternion();
@@ -94,7 +96,7 @@ export class World {
    * @param {THREE.Object3D} obj 物体
    */
   placeOnTrack(obj, s, d, h) {
-    this.track.toWorld(s, d, h, obj.position);
+    this.track.toWorld(s, d, h + this.track.bankAt(s, d), obj.position);
     obj.rotation.y = -this.track.headingAt(s);
   }
 
@@ -104,10 +106,9 @@ export class World {
    * @returns {Array<[number, number, number]>} [横向d, 高度h, 颜色类型]
    *   颜色类型：0 雪道 1 雪堤 2 岩壁 3 冰谷底
    */
-  profile(i) {
+  profile(i, gap = this.track.gap[i] === 1) {
     const tr = this.track;
     const half = tr.wd[i] / 2;
-    const gap = tr.gap[i] === 1;
     const cliff = tr.edge[i] === 1;
     const n = (k) => (hash(i * 13 + k) - 0.5); // 地形噪声
     let pts;
@@ -124,9 +125,20 @@ export class World {
         [half + 1.2, 0.4, 1], [half + 4, 1.5 + n(4) * 0.6, 1], [half + 12, 4.5 + n(5) * 2, 1], [half + 34, 11 + n(6) * 5, 1],
       ];
     }
+    // 半管横向细分为 16 段；外侧雪堤与地面共用边缘高差，避免在管口断开。
+    if (this.hasBanks) {
+      const surface = [];
+      for (let column = -8; column <= 8; column++) surface.push([half * column / 8, 0, 0]);
+      pts.splice(4, 5, ...surface);
+    }
+    const right = pts.length - 5;
     if (gap) {
-      // 冰谷：赛道范围内全部塌下去
-      for (let k = 3; k <= 9; k++) pts[k] = [pts[k][0], -34 + n(10 + k) * 2, 3];
+      // 谷底覆盖整个可滑宽度，近乎垂直的岩壁与深蓝谷底突出窄木桥的轮廓。
+      pts[3] = [-half - 0.55, -0.85, 2];
+      pts[right + 1] = [half + 0.55, -0.85, 2];
+      for (let column = 4; column <= right; column++) pts[column] = [pts[column][0], -34 + n(10 + column) * 2, 3];
+    } else if (this.hasBanks) {
+      for (const point of pts) point[1] += tr.bankAt(i, point[0]);
     }
     return pts;
   }
@@ -134,27 +146,43 @@ export class World {
   /** 生成雪道地形网格（含两侧雪堤或悬崖） */
   buildTerrain() {
     const tr = this.track;
-    const STEP = 2; // 每 2 米一行
     const rows = [];
-    for (let i = 0; i < tr.n; i += STEP) rows.push(i);
-    const P = 13;
+    // 在谷口同一里程先收尾旧截面，再起新截面。两排之间直接连成竖壁，不生成通向谷底的斜坡。
+    for (let index = 0; index < tr.n; index++) {
+      const gap = tr.gap[index] === 1;
+      if (index && tr.gap[index] !== tr.gap[index - 1]) {
+        rows.push([index, !gap], [index, gap]);
+      } else if (index % 2 === 0 || index === tr.n - 1 || (this.hasBanks && tr.bankAt(index, tr.wd[index]))) {
+        rows.push([index, gap]);
+      }
+    }
+    const P = this.hasBanks ? 25 : 13;
     const pos = new Float32Array(rows.length * P * 3);
     const col = new Float32Array(rows.length * P * 3);
     const theme = this.level.chapter;
     const cSnow = new THREE.Color(theme.snow);
     const cBank = new THREE.Color(this.night ? 0xb3c3e0 : 0xffffff);
-    const cRock = new THREE.Color(this.night ? 0x3c4660 : 0x9a7a63);
-    const cDeep = new THREE.Color(this.night ? 0x0d1424 : 0x2b4a6b);
+    const cRock = new THREE.Color(theme.rock ?? (this.night ? 0x3c4660 : 0x647797));
+    const cDeep = new THREE.Color(this.night ? 0x08122d : 0x143361);
     const tmp = new THREE.Color();
-    rows.forEach((i, r) => {
-      const pts = this.profile(i);
+    // 同一截面的颜色和高度必须使用相同采样点，半管侧壁略带章节点缀色。
+    const pipeTint = new THREE.Color(theme.card?.[0] ?? theme.sky);
+    const shadow = new THREE.Color(this.night ? 0x495880 : 0x7594c2);
+    rows.forEach(([i, gap], r) => {
+      const pts = this.profile(i, gap);
+      // 用顶点色烘焙固定阴影，洞口渐暗、出口渐亮，不额外开实时阴影贴图。
+      const cover = this.level.structures?.find((deck) => i >= deck.s0 && i <= deck.s1 && deck.h > 0.5);
+      const darkness = cover ? Math.min(1, (i - cover.s0) / 4, (cover.s1 - i) / 4) : 0;
       pts.forEach(([d, h, type], c) => {
         const k = (r * P + c) * 3;
-        const hd = tr.hd[i];
-        pos[k] = tr.cx[i] + Math.cos(hd) * d;
-        pos[k + 1] = tr.cy[i] + h;
-        pos[k + 2] = tr.cz[i] + Math.sin(hd) * d;
+        tr.toWorld(i, d, h, this._v).toArray(pos, k);
         tmp.copy(type === 0 ? cSnow : type === 1 ? cBank : type === 2 ? cRock : cDeep);
+        if (type === 0 && h > 0) tmp.lerp(pipeTint, Math.min(0.46, h * 0.13));
+        if (cover && type === 0) {
+          const inside = cover.w / 2 - Math.abs(d - cover.d);
+          const strength = cover.type === 'tunnel' ? 0.83 : 0.36;
+          tmp.lerp(shadow, darkness * strength * Math.max(0, Math.min(1, (inside + 1) / 1.5)));
+        }
         const shade = 0.94 + hash(i * 7 + c) * 0.08; // 轻微明暗变化
         col[k] = tmp.r * shade;
         col[k + 1] = tmp.g * shade;
@@ -186,7 +214,8 @@ export class World {
    */
   ribbon(s0, s1, d0, d1, lift, bump = null, cols = 1) {
     const tr = this.track;
-    const step = 1.5;
+    const step = 1;
+    if (this.hasBanks) cols = Math.max(cols, Math.min(16, Math.ceil(d1 - d0)));
     const rows = Math.max(1, Math.ceil((s1 - s0) / step));
     const pos = [];
     const uv = [];
@@ -197,7 +226,7 @@ export class World {
       for (let c = 0; c <= cols; c++) {
         const d = a + ((b - a) * c) / cols;
         const edge = c === 0 || c === cols || r === 0 || r === rows;
-        tr.toWorld(s, d, lift + (bump && !edge ? bump(s, d) : 0), this._v);
+        tr.toWorld(s, d, tr.bankAt(s, d) + lift + (bump && !edge ? bump(s, d) : 0), this._v);
         pos.push(this._v.x, this._v.y, this._v.z);
         uv.push(c / cols, (s - s0) / 4);
       }
@@ -259,16 +288,15 @@ export class World {
 
   /** 加速带 */
   buildBoosts() {
+    if (!this.level.boosts.length) return;
     const tex = boostTexture();
     tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
     this.boostTex = tex;
     const mat = new THREE.MeshBasicMaterial({ map: tex });
     for (const b of this.level.boosts) {
-      const geo = new THREE.PlaneGeometry(b.w, b.len);
-      geo.rotateX(-Math.PI / 2);
-      const m = new THREE.Mesh(geo, mat);
-      this.placeOnTrack(m, b.s + b.len / 2, b.d, 0.06);
-      this.root.add(m);
+      // 加速箭头也贴合纵坡，不能用水平矩形穿进陡坡。
+      const geo = this.ribbon(b.s, b.s + b.len, b.d - b.w / 2, b.d + b.w / 2, 0.06);
+      this.root.add(new THREE.Mesh(geo, mat));
     }
   }
 
@@ -284,7 +312,8 @@ export class World {
         const s = r.s + r.len * t;
         const h = RAMP_H * t;
         [-1, 1].forEach((sd) => {
-          this.track.toWorld(s, r.d + (sd * r.w) / 2, h, this._v);
+          const offset = r.d + (sd * r.w) / 2;
+          this.track.toWorld(s, offset, h + this.track.bankAt(s, offset), this._v);
           top.push(this._v.x, this._v.y, this._v.z);
         });
       }
@@ -306,7 +335,7 @@ export class World {
         sIdx.push(base, base + 1, base + 2, base, base + 2, base + 3, base, base + 2, base + 1, base, base + 3, base + 2);
       };
       const P = (s, d, h) => {
-        this.track.toWorld(s, d, h, this._v);
+        this.track.toWorld(s, d, h + this.track.bankAt(s, d), this._v);
         return [this._v.x, this._v.y, this._v.z];
       };
       for (let k = 0; k < N; k++) {
@@ -389,6 +418,9 @@ export class World {
       return true;
     };
 
+    // 村落先选址，树木避开屋顶和洞口。仅保留动态效果的更新入口。
+    const { cabins, sync } = buildAdventure(this, clear, bankHeight);
+    this.syncAdventure = sync;
     // —— 两侧树林：随机的散树，加上关卡指定的树（弯道外侧一排、林间段两旁） ——
     const spots = [];
     for (let s = 4; s < tr.length; s += 4.5) {
@@ -407,7 +439,10 @@ export class World {
     }
     const deco = [];
     for (const t of spots) {
-      tr.toWorld(t.s, t.d, t.h, this._v);
+      if (tr.isGap(t.s)) continue;
+      if (this.level.structures?.some((deck) => deck.type === 'tunnel' && t.s >= deck.s0 - 2 && t.s <= deck.s1 + 2 && Math.abs(t.d - deck.d) < deck.w / 2 + 5)) continue;
+      tr.toWorld(t.s, t.d, t.h + tr.bankAt(t.s, t.d), this._v);
+      if (cabins.some((cabin) => Math.hypot(cabin.x - this._v.x, cabin.z - this._v.z) < 5.6)) continue;
       if (clear(this._v.x, this._v.z, t.s, 1.5)) deco.push({ ...t, x: this._v.x, y: this._v.y, z: this._v.z });
     }
     const set = new InstancedSet(treeParts(this.theme), deco.length);
@@ -473,7 +508,8 @@ export class World {
         poles.length
       );
       poles.forEach(([s, side], k) => {
-        tr.toWorld(s, side * (tr.widthAt(s) / 2 + 0.15), 0, this._v);
+        const offset = side * (tr.widthAt(s) / 2 + 0.15);
+        tr.toWorld(s, offset, tr.bankAt(s, offset), this._v);
         this._m.makeTranslation(this._v.x, this._v.y, this._v.z);
         pset.set(k, this._m);
       });
@@ -484,7 +520,10 @@ export class World {
     // —— 夜间路灯 ——
     if (this.night) {
       const lamps = [];
-      for (let s = 20; s < tr.length; s += 28) lamps.push([s, (Math.floor(s / 28) % 2 ? 1 : -1)]);
+      for (let distance = 20; distance < tr.length; distance += 28) {
+        if (tr.isGap(distance) || this.level.structures?.some((deck) => deck.type === 'tunnel' && distance >= deck.s0 && distance <= deck.s1)) continue;
+        lamps.push([distance, Math.floor(distance / 28) % 2 ? 1 : -1]);
+      }
       const lset = new InstancedSet(
         [
           { geo: new THREE.CylinderGeometry(0.08, 0.1, 3.4, 6), mat: flatMat(0x263238), matrix: new THREE.Matrix4().makeTranslation(0, 1.7, 0) },
@@ -496,7 +535,8 @@ export class World {
       lamps.forEach(([s, side], k) => {
         const i = Math.floor(s);
         const h = tr.edge[i] === 1 ? -0.4 : 0.6;
-        tr.toWorld(s, side * (tr.widthAt(s) / 2 + 1.6), h, this._v);
+        const offset = side * (tr.widthAt(s) / 2 + 1.6);
+        tr.toWorld(s, offset, h + tr.bankAt(s, offset), this._v);
         this._m.makeTranslation(this._v.x, this._v.y, this._v.z);
         lset.set(k, this._m);
       });
@@ -513,6 +553,7 @@ export class World {
    */
   sync(run, t, dt) {
     const tr = this.track;
+    this.syncAdventure?.(run, t);
     // —— 树和石头（被撞后倒下/碎掉） ——
     const place = (set, list, isTree) => {
       list.forEach((oi, k) => {
@@ -524,7 +565,7 @@ export class World {
           if (isTree) tilt = p * 1.35 * (o.d >= run.d ? 1 : -1);
           else scale = o.size * (1 - p);
         }
-        tr.toWorld(o.s, o.d, 0, this._v);
+        tr.toWorld(o.s, o.d, tr.bankAt(o.s, o.d), this._v);
         this._q.setFromEuler(this._e.set(0, -tr.headingAt(o.s) + oi, isTree ? -tilt : 0));
         this._s.setScalar(Math.max(0.0001, scale));
         this._m.compose(this._v, this._q, this._s);
@@ -544,13 +585,13 @@ export class World {
         // 被撞飞：向上抛起并缩小
         const p = Math.min(1, (this.knockAnim.get(i) || 0) + dt * 1.8);
         this.knockAnim.set(i, p);
-        tr.toWorld(o.s + p * 6, d, p * 4, obj.position);
+        tr.toWorld(o.s + p * 6, d, tr.bankAt(o.s, d) + p * 4, obj.position);
         obj.scale.setScalar(Math.max(0.001, 1 - p));
         obj.rotation.z += dt * 8;
         continue;
       }
       obj.scale.setScalar(1);
-      tr.toWorld(o.s, d, 0, obj.position);
+      tr.toWorld(o.s, d, tr.bankAt(o.s, d), obj.position);
       obj.rotation.set(0, -tr.headingAt(o.s) + Math.PI, 0);
       if (o.type === 'snowball') obj.userData.ball.rotation.z = -d / 1.25; // 滚动
       else obj.rotation.z = Math.sin(run.t * o.speed * 2) * 0.08; // 雪人走路摇摆
@@ -582,10 +623,21 @@ export class World {
   /** 移除并释放本关所有资源 */
   dispose() {
     this.scene.remove(this.root);
-    this.root.traverse((o) => {
-      if (o.geometry) o.geometry.dispose();
-      if (o.isInstancedMesh) o.dispose();
+    this.syncAdventure = null;
+    const resources = new Set();
+    // 实例共享几何体和材质，逐一释放实例缓冲，共享资源只释放一次。不要销毁 models.flatMat 的全局缓存。
+    this.root.traverse((object) => {
+      if (object.isInstancedMesh) object.dispose();
+      if (object.geometry) resources.add(object.geometry);
+      if (!object.material) return;
+      for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
+        if (material.isMeshLambertMaterial && !material.vertexColors) continue;
+        if (material.map) resources.add(material.map);
+        resources.add(material);
+      }
     });
+    for (const resource of resources) resource.dispose();
+    this.root.clear();
   }
 }
 

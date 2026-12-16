@@ -42,6 +42,7 @@ export class Hud {
     this.pct = -1; // 进度的整数百分比（变了才重画）
     this.kmh = -1; // 速度（千米/小时）
     this.dist = ''; // 距离文字
+    this.chaseGap = null; // 追逐关显示与雪崩前沿的距离，其他关卡不占用位置
     this.coins = 0; // 本局吃到的金币
     this.fish = 0; // 本局吃到的小鱼干
     this.shield = false; // 护盾是否生效
@@ -67,6 +68,32 @@ export class Hud {
   build() {
     const ui = this.ui;
     const L = this.L;
+
+    // 用两条窄贴图表现高速掠过的雪丝，复用纹理，只改变透明度和位置。
+    for (const side of [-1, 1]) {
+      const layer = ui.layer(`hud.rush${side}`, {
+        z: 18,
+        fit: (screen) => [side < 0 ? 0 : screen.W - 48, screen.H * 0.24, 48, Math.round(screen.H * 0.48)],
+        paint: () => {
+          const ctx = layer.ctx;
+          for (let index = 0; index < 9; index++) {
+            const start = index * layer.h / 9;
+            const edge = side < 0 ? 0 : 48;
+            ctx.beginPath();
+            ctx.moveTo(edge, start);
+            ctx.lineTo(edge - side * (20 + index * 13 % 27), start + (layer.h * 0.45 - start) * 0.32);
+            ctx.lineTo(edge, start + 2.6);
+            ctx.fillStyle = 'rgba(255,255,255,.72)';
+            ctx.fill();
+          }
+        },
+        tick: (dt, now) => {
+          layer.alpha = Math.max(0, Math.min(0.8, (this.kmh - 90) / 110));
+          layer.dy = Math.sin(now * 0.013 + side) * 8;
+        },
+      });
+      L[`rush${side}`] = layer;
+    }
 
     // —— 顶部：暂停、重来 ——
     L.btns = ui.layer('hud.btns', {
@@ -94,6 +121,17 @@ export class Hud {
       z: 30,
       fit: (s) => [s.L, s.T + 58, s.W - s.L - s.R, 28],
       paint: () => this.paintStats(),
+    });
+
+    // 雪崩在身后，不能让玩家靠回头看才能判断危险程度。
+    L.chase = ui.layer('hud.chase', {
+      z: 30,
+      fit: (screen) => [screen.W / 2 - 76, screen.T + 91, 152, 26],
+      paint: () => {
+        const ctx = L.chase.ctx;
+        box(ctx, 0, 0, 152, 26, 13, this.chaseGap <= 35 ? '#ad3928' : 'rgba(20,35,60,.8)');
+        text(ctx, `雪崩距你 ${this.chaseGap} 米`, 76, 13, { size: 14, outline: false, shadow: 0 });
+      },
     });
 
     // —— 拉弓力度半圆（只在拉弓阶段出现）——
@@ -275,7 +313,7 @@ export class Hud {
     c.arc(0, 0, 50, a0, a0 + ARC_SPEED);
     c.strokeStyle = 'rgba(20, 35, 60, .45)';
     c.stroke();
-    const k = Math.min(1, Math.max(0, this.kmh) / 160); // 满刻度 160 km/h
+    const k = Math.min(1, Math.max(0, this.kmh) / 200); // 为满级雪橇和陡坡加速留出刻度
     if (k > 0.005) {
       c.beginPath();
       c.arc(0, 0, 50, a0, a0 + ARC_SPEED * k);
@@ -342,6 +380,7 @@ export class Hud {
    */
   setPhase(phase) {
     this.phase = phase;
+    if (phase !== 'slide') this.chaseGap = null;
     if (phase === 'aim') this.hint('按住角色向下拉，松手发射！', 'pull');
     else if (phase === 'slide') this.hint('按住屏幕左右拖动控制方向', 'swipe');
     else this.hint(null);
@@ -388,6 +427,12 @@ export class Hud {
   update(run, startS) {
     const L = this.L;
     const finishS = run.level.finishS;
+    const gap = run.level.avalanche && !run.finished ? Math.max(0, Math.round(run.s - run.avalancheS)) : null;
+    if (this.chaseGap !== gap) {
+      this.chaseGap = gap;
+      L.chase.visible = this.shown && this.phase === 'slide' && gap !== null;
+      L.chase.invalidate();
+    }
     // 滑行距离
     const dist = Math.max(0, Math.round(Math.min(run.maxS, finishS) - startS)) + '米';
     if (dist !== this.dist) {
@@ -458,7 +503,7 @@ export class Hud {
   toast(msg, cls = '') {
     const ui = this.ui;
     const s = ui.size;
-    const size = 28;
+    const size = Math.min(28, Math.floor(28 * (s.W - 48) / Math.max(1, measure(this.L.dist.ctx, msg, 28))));
     const w = measure(this.L.dist.ctx, msg, size) + 32;
     const top = s.T + s.H * 0.22 + this.toasts.length * 46;
     const T = ui.layer('hud.toast', {
@@ -499,8 +544,10 @@ export class Hud {
     const aim = this.phase === 'aim';
     const hinting = !!this.msg;
     L.btns.visible = on;
+    L['rush-1'].visible = L.rush1.visible = on && this.phase === 'slide';
     L.dist.visible = on;
     L.stats.visible = on;
+    L.chase.visible = on && this.phase === 'slide' && this.chaseGap !== null;
     L.progress.visible = on;
     L.power.visible = on && aim;
     L.speedo.visible = on && !aim; // 拉弓阶段不显示速度表

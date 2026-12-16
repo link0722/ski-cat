@@ -1,13 +1,9 @@
-// =============================================================
-// levels.js —— 200 个关卡（10 张地图 × 20 关）
-// 每一关都是一条蜿蜒下山的雪道：
-//   路线  由“弯道 + 连接段”串成，一路绕着往山下走。弯道半径有下限，路线也不会绕回来贴近自己；
-//   地形  难度主要来自起伏——陡坡、凹地、上坡、连续大起伏、雪包、冰面、深雪、侧风；
-//   内容  路上的障碍很少，只占一侧，另一侧永远留得出通路；金币沿滑行线排，鱼干放在要偏一点路的位置。
-// 关卡由固定随机种子生成，所以每次打开都是同一张图；tools/check-levels.mjs 能批量自检并模拟通关。
-// =============================================================
+// 先按玩法编排纵剖面，再叠加互不穿插的平面弯道，所有端使用同一份固定种子数据。
 import { CHAPTERS, PER_CHAPTER } from './config.js';
+import { deckHeight } from './trackdata.js';
 
+export { PER_CHAPTER };
+export const LEVEL_COUNT = CHAPTERS.length * PER_CHAPTER;
 /**
  * 可复现的伪随机数生成器（mulberry32）
  * @param {number} seed 随机种子
@@ -24,196 +20,16 @@ function rng(seed) {
   };
 }
 
-const lerp = (a, b, t) => a + (b - a) * t;
-const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
-const TAU = Math.PI * 2;
+/** 按章节进度在两个设计值之间插值。 */
+const lerp = (low, high, progress) => low + (high - low) * progress;
+/** 将难度因子限定在设计范围内。 */
+const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const RAD = Math.PI / 180;
-// 鱼干离地的高度：平缓段挂低一点，吃的时候贴地滑过就行；
-// 雪包、大起伏、坡顶这些地方速度快时多半是腾空的，挂高一点，飞过去也吃得到
-const FISH_H = 1.5;
-const FISH_AIR = 2.3;
-
-// -------------------------------------------------------------
-// 关卡构建器：记录赛道分段 + 各类物体
-// -------------------------------------------------------------
-class LevelBuilder {
-  /**
-   * @param {number} id 关卡号
-   * @param {object} opt { width 赛道宽, slope 默认坡度, roll 普通路段的缓起伏幅度,
-   *                       macro { amp, period } 整关共用的长周期大缓坡 }
-   */
-  constructor(id, opt) {
-    this.id = id;
-    this.r = rng(id * 7919 + 13);
-    this.s = 0; // 当前已铺到的赛道长度
-    this.width = opt.width; // 默认宽度
-    this.edge = 'fence';
-    this.slope = opt.slope ?? 0.12;
-    this.pieces = []; // 赛道分段
-    this.obstacles = []; // 障碍物（石头、雪堆）
-    this.coins = []; // 金币
-    this.fishCand = []; // 鱼干候选位置（最后挑 3 个）
-    this.boosts = []; // 加速带
-    this.zones = []; // 区域：冰面 ice / 深雪 deep / 侧风 wind
-    this.flags = []; // 旗门（现在的关卡不用）
-    this.trees = []; // 装饰树（弯道外侧、林间段的路边），不会撞
-    this.finishS = 0; // 终点线位置
-    this.roll = opt.roll ?? 0.05;
-    this.macro = opt.macro || { amp: 0, period: 200 };
-  }
-
-  /** 随机数 [a, b) */
-  rand(a = 0, b = 1) {
-    return a + (b - a) * this.r();
-  }
-
-  /** 随机取 -1 或 1 */
-  sign() {
-    return this.r() < 0.5 ? -1 : 1;
-  }
-
-  /**
-   * 追加一段赛道
-   * @param {number} len 长度
-   * @param {object} o { turn 转角(度,右正), slope 坡度, width 宽度,
-   *                     wave 波浪起伏 { amp 坡度幅度, period 周期(米), phase 相位, hop 冲过坡顶会不会腾空 }
-   *                     （undefined = 叠加默认的缓起伏，null = 这一段不起伏） }
-   * @returns {number} 本段起点 s
-   */
-  piece(len, o = {}) {
-    const s0 = this.s;
-    let wave = o.wave;
-    if (wave === undefined) wave = this.roll > 0 ? { amp: this.roll, period: this.rand(34, 52), phase: this.rand(0, TAU) } : null;
-    if (wave && this.macro.amp > 0) {
-      // 长周期起伏的相位按赛道位置算，所以跨路段也连得起来
-      wave = { ...wave, amp2: this.macro.amp, period2: this.macro.period, phase2: (TAU * s0) / this.macro.period };
-    }
-    this.pieces.push({
-      len,
-      turn: o.turn || 0,
-      slope: o.slope ?? this.slope,
-      width: o.width ?? this.width,
-      gap: false,
-      wave,
-    });
-    this.s += len;
-    return s0;
-  }
-
-  /** 放一块石头（撞上掉速比较多） */
-  rock(s, d, size = 1) {
-    this.obstacles.push({ type: 'rock', s, d, r: 1.0 * size, top: 1.3 * size, size });
-  }
-
-  /** 放一个雪堆（矮矮的雪包，撞上掉速少一些） */
-  mound(s, d, size = 1) {
-    this.obstacles.push({ type: 'mound', s, d, r: 0.95 * size, top: 0.9 * size, size });
-  }
-
-  /** 放一枚金币（h=离地高度） */
-  coin(s, d, h = 0.9) {
-    this.coins.push({ s, d, h });
-  }
-
-  /**
-   * 沿直线放一串金币
-   * @param {number} s0 起点 @param {number} s1 终点 @param {number} d0 起点横向 @param {number} d1 终点横向 @param {number} step 间距
-   */
-  coinLine(s0, s1, d0, d1, step = 3.2) {
-    const n = Math.max(1, Math.floor((s1 - s0) / step));
-    for (let k = 0; k <= n; k++) this.coin(s0 + ((s1 - s0) * k) / n, lerp(d0, d1, k / n));
-  }
-
-  /** 登记一个鱼干候选位置 */
-  fish(s, d, h = 0.9) {
-    this.fishCand.push({ s, d, h });
-  }
-
-  /** 放加速带（w=宽度） */
-  boost(s, d, w = 3) {
-    this.boosts.push({ s, d, w, len: 4 });
-  }
-
-  /**
-   * 添加区域
-   * @param {'ice'|'deep'|'wind'} type 类型
-   * @param {number} strength 侧风强度（m/s，正=向右吹）
-   */
-  zone(type, s0, s1, d0, d1, strength = 0) {
-    this.zones.push({ type, s0, s1, d0: Math.min(d0, d1), d1: Math.max(d0, d1), strength });
-  }
-
-  /** 当前宽度的一半 */
-  get half() {
-    return this.width / 2;
-  }
-}
-
-// -------------------------------------------------------------
-// 路线游标：沿路线往前截取赛段
-//   路线只决定“往哪儿拐”；截多长、坡度多少，由各地形报给游标。
-//   一段地形跨过路线的分界点时会拆成几段赛段，转弯率保持不变。
-// -------------------------------------------------------------
-class Cursor {
-  /**
-   * @param {LevelBuilder} b 构建器
-   * @param {Array<{s0:number,len:number,turn:number}>} route 路线（弯道和连接段）
-   */
-  constructor(b, route) {
-    this.b = b;
-    this.route = route;
-    this.i = 0;
-  }
-
-  /** 路线上还剩多少米没铺 */
-  get left() {
-    const last = this.route[this.route.length - 1];
-    return last.s0 + last.len - this.b.s;
-  }
-
-  /**
-   * 截出 len 米，铺成赛段
-   * @param {number} len 长度（米）
-   * @param {object} o 地形参数：slope 坡度、width 宽度、wave（见 LevelBuilder.piece）
-   * @returns {number} 这一段的起点 s
-   */
-  cut(len, o = {}) {
-    const b = this.b, route = this.route;
-    const sA = b.s, sB = b.s + len;
-    const wave = o.wave;
-    while (b.s < sB - 0.01 && this.i < route.length) {
-      const seg = route[this.i];
-      const take = Math.min(sB, seg.s0 + seg.len) - b.s;
-      // 起伏的相位按离这一段地形起点的距离算，地形跨过路线分界点时波形接得上
-      const w = wave && wave.amp ? { ...wave, phase: (wave.phase || 0) + (TAU * (b.s - sA)) / wave.period } : wave;
-      b.piece(take, { ...o, wave: w, turn: (seg.turn * take) / seg.len });
-      if (b.s >= seg.s0 + seg.len - 0.01) this.i++;
-    }
-    // 当前这段路线只剩一小截时并进刚铺的赛段，免得下一次截取切出一小截、转角被采样丢掉
-    const seg = route[this.i];
-    const rest = seg ? seg.s0 + seg.len - b.s : 0;
-    if (rest > 0.01 && rest < 1.2) {
-      const last = b.pieces[b.pieces.length - 1];
-      last.len += rest;
-      last.turn += (seg.turn * rest) / seg.len;
-      b.s += rest;
-      this.i++;
-    }
-    // 截取的终点落在路线分界点后一点点时，最后一小截也并进前一段
-    const last = b.pieces[b.pieces.length - 1], prev = b.pieces[b.pieces.length - 2];
-    if (prev && last.len < 1.2) {
-      prev.len += last.len;
-      prev.turn += last.turn;
-      b.pieces.pop();
-    }
-    return sA;
-  }
-}
 
 /**
  * 规划路线：弯道和直的连接段交替。净朝向始终在起始方向两边各 100 度以内，
  * 所以整条路一直是往山下走的，不会绕成一团。
- * @param {LevelBuilder} b 构建器（用它的随机数）
+ * @param {Mountain} b 构建器（用它的随机数）
  * @param {number} df 难度（0~1）
  * @param {number} target 路线长度（米，不含起点段和终点段）
  * @param {number} s0 路线从赛道的哪个位置开始
@@ -292,385 +108,394 @@ function routeClearance(segs) {
   return best;
 }
 
-// -------------------------------------------------------------
-// 地形：每个函数沿路线铺一段，并沿滑行线铺金币、放鱼干
-//   ctx = { b 构建器, c 路线游标, df 难度(0~1), style 地图风格,
-//           d 滑行线的横向位置(米), budget 还能放几个障碍, lastObs 上一个障碍的位置 }
-// -------------------------------------------------------------
-
-/** 滑行线横向挪一点，别超出雪道边 */
-function drift(ctx, span) {
-  const lim = ctx.b.half - 2.4;
-  ctx.d = clamp(ctx.d + ctx.b.rand(-span, span), -lim, lim);
-  return ctx.d;
-}
-
-/** 这里能不能放障碍：要有名额、离上一个够远、离起点够远 */
-function canHazard(ctx, s) {
-  return ctx.budget > 0 && s > 120 && s - ctx.lastObs > 55;
-}
-
-/** 在路上放一个障碍，只占一侧；另一侧留出通路，用金币引着玩家过去 */
-function hazard(ctx, s) {
-  const b = ctx.b;
-  const side = b.sign();
-  const hard = ctx.df > 0.25 && b.r() < lerp(0.3, 0.75, ctx.df);
-  const d = side * b.rand(0.34, 0.6) * b.half;
-  if (hard) b.rock(s, d, b.rand(0.8, 1.05));
-  else b.mound(s, d, b.rand(0.9, 1.15));
-  ctx.budget--;
-  ctx.lastObs = s;
-  ctx.d = -side * (b.half * 0.55); // 滑行线定到另一侧的通路上（金币由调用方沿这条线铺）
-}
-
-const TERRAIN = {
-  /**
-   * 平顺路段（带默认的缓起伏）：既是出发后的引导段、两段地形之间的缓冲，也是踩加速带冲线的收尾段
-   * @param {object} ctx @param {number} len 长度
-   * @param {object} o { safe 不放障碍也不放鱼干, to 滑行线终点, boost 放一个加速带 }
-   */
-  glide(ctx, len, o = {}) {
-    const b = ctx.b;
-    const from = o.from ?? ctx.d;
-    const s0 = ctx.c.cut(Math.max(8, Math.min(len, ctx.c.left - 4)));
-    len = b.s - s0; // 快到路线尽头时实际铺出的会短一些
-    if (o.to != null) ctx.d = o.to;
-    else ctx.d = drift(ctx, b.half * 0.32);
-    if (o.safe) {
-      b.coinLine(s0 + 5, s0 + len - 3, from, ctx.d, 3.6);
-      if (o.boost) b.boost(s0 + Math.min(len * 0.4, 26), lerp(from, ctx.d, 0.45));
-      return;
-    }
-    if (ctx.df > 0.12 && b.r() < 0.4 && canHazard(ctx, s0 + len * 0.6)) {
-      const hs = s0 + len * 0.62;
-      hazard(ctx, hs); // 滑行线拐到障碍另一侧的通路上，并且在障碍之前就并过去
-      b.coinLine(s0 + 5, hs - 10, from, ctx.d, 3.6);
-      b.coinLine(hs - 10, s0 + len - 3, ctx.d, ctx.d, 3.6);
-    } else if (b.r() < 0.25 && !ctx.rough) {
-      // 滑行线自己绕一个弯，从鱼干身上穿过去：顺着金币线走就吃得到，要主动去够的是那一下绕行。
-      // 刚从大起伏、雪包里出来时还在腾空落地，这种时候不绕
-      const pick = clamp(ctx.d + b.sign() * b.half * 0.55, -(b.half - 2.2), b.half - 2.2);
-      const fs = s0 + len * 0.62;
-      b.coinLine(s0 + 5, fs, from, pick, 3.6);
-      b.coinLine(fs, s0 + len - 3, pick, ctx.d, 3.6);
-      b.fish(fs, pick, FISH_H);
-    } else {
-      b.coinLine(s0 + 5, s0 + len - 3, from, ctx.d, 3.6);
-    }
-    if (o.boost) b.boost(s0 + Math.min(len * 0.4, 26), lerp(from, ctx.d, 0.45));
-  },
-
-  /** 陡坡 + 缓冲：先俯冲一段陡的，再接到一段缓坡上把速度收一收 */
-  steep(ctx) {
-    const b = ctx.b;
-    const from = ctx.d;
-    const s0 = ctx.c.cut(b.rand(34, 50), { slope: Math.min(0.3, lerp(0.2, 0.27, ctx.df) * ctx.style.amp), wave: null });
-    const s1 = ctx.c.cut(lerp(34, 24, ctx.df) + b.rand(0, 10), { slope: 0.07, wave: null });
-    drift(ctx, b.half * 0.35);
-    // 缓冲段上偶尔有一块石头：先把滑行线定到通路上，再铺金币
-    if (ctx.df > 0.3 && b.r() < 0.5 && canHazard(ctx, s1 + 12)) hazard(ctx, s1 + 12);
-    b.coinLine(s0, s1 + 12, from, ctx.d, 3.2);
-  },
-
-  /** 凹地：冲下一个陡坡，对面是一段缓上坡，要带着足够的速度才爬得出去 */
-  hollow(ctx) {
-    const b = ctx.b;
-    const from = ctx.d;
-    const s0 = ctx.c.cut(b.rand(14, 22), { slope: 0.24, wave: null });
-    const grade = lerp(0.038, 0.068, ctx.df);
-    const up = (lerp(0.7, 2.6, ctx.df) * ctx.style.amp) / grade;
-    const s1 = ctx.c.cut(up, { slope: -grade, wave: null });
-    ctx.c.cut(12, { slope: 0.2, wave: null });
-    drift(ctx, b.half * 0.25);
-    b.coinLine(s0, s1 + up * 0.6, from, ctx.d, 3);
-    b.fish(s1 + up * 0.5, ctx.d, FISH_H); // 鱼干放在爬坡的半路上
-  },
-
-  /** 上坡：先靠一段陡坡蓄速，再爬一段长的缓坡，坡顶挂着鱼干 */
-  uphill(ctx) {
-    const b = ctx.b;
-    const from = ctx.d;
-    const run = ctx.c.cut(b.rand(22, 30), { slope: 0.2, wave: null });
-    const grade = lerp(0.04, 0.07, ctx.df);
-    const len = (lerp(1.0, 3.4, ctx.df) * ctx.style.amp) / grade;
-    const s1 = ctx.c.cut(len, { slope: -grade, wave: null });
-    const out = ctx.c.cut(14, { slope: 0.15, wave: null });
-    drift(ctx, b.half * 0.35);
-    b.coinLine(run, s1 + len, from, ctx.d, 3.2);
-    if (ctx.df < 0.75 && b.r() < 0.55) b.boost(run + 8, lerp(from, ctx.d, 0.25)); // 蓄速段上的加速带：难度高了就不一定有
-    b.coinLine(out + 2, out + 13, -ctx.d * 0.3, ctx.d * 0.3, 2.6);
-    b.fish(out + 5, ctx.d, 1.8); // 鱼干挂在上坡顶的滑行线上，爬上去就吃到
-  },
-
-  /**
-   * 连续大起伏：冲过坡顶会腾空，坡顶上方挂着一串金币
-   * 腾空的时候空中没法转向，所以整段的滑行线是一条直线
-   */
-  rollers(ctx) {
-    const b = ctx.b;
-    const n = 2 + (b.r() < 0.4 + 0.35 * ctx.df ? 1 : 0);
-    // 周期短、坡度大：第一张图十七八米每秒的速度也能冲出坡顶腾空
-    const period = lerp(29, 27, ctx.df);
-    const amp = clamp(0.23 * ctx.style.amp, 0.17, 0.21);
-    const d = ctx.d;
-    const s0 = ctx.c.cut(n * period, { wave: { amp, period, phase: 0, hop: true } });
-    for (let k = 0; k < n; k++) {
-      const crest = s0 + k * period; // 坡顶在每个周期的起点
-      for (let j = 0; j < 4; j++) b.coin(crest + 2 + j * 2.6, d, 1.3 + Math.sin((j / 3) * Math.PI) * 0.9);
-      if (k < n - 1) b.coinLine(crest + period * 0.35, crest + period * 0.85, d, d, 3.2);
-      else b.fish(crest + 5, d, FISH_AIR); // 鱼干挂在最后一个坡顶的滑行线上，贴地和飞过去都吃得到
-    }
-  },
-
-  /** 雪包：短周期的小起伏，一个接一个。和连续大起伏一样，滑行线保持直线 */
-  moguls(ctx) {
-    const b = ctx.b;
-    const len = Math.min(b.rand(70, 110), ctx.c.left - 50);
-    const period = lerp(17, 12.5, ctx.df);
-    const amp = lerp(0.09, 0.14, ctx.df) * ctx.style.amp;
-    const d = ctx.d;
-    const s0 = ctx.c.cut(len, { wave: { amp, period, phase: 0, hop: true } });
-    b.coinLine(s0 + 6, s0 + len - 4, d, d, 3.2);
-    b.fish(s0 + len * 0.5, d, FISH_AIR);
-  },
-
-  /** 冰湖：整段冰面，摩擦小、转向打滑；金币走一条大 S 线 */
-  ice(ctx) {
-    const b = ctx.b;
-    const len = Math.min(b.rand(80, 130), ctx.c.left - 50);
-    const s0 = ctx.c.cut(len);
-    b.zone('ice', s0, s0 + len, -b.half - 2, b.half + 2);
-    const from = ctx.d;
-    const mid = (from >= 0 ? -1 : 1) * b.half * 0.3;
-    ctx.d = -mid * 0.7;
-    const fishHere = !(ctx.df > 0.4 && b.r() < 0.5 && canHazard(ctx, s0 + len * 0.5)); // 一半冰湖放鱼干，一半放石头
-    if (fishHere) {
-      b.coinLine(s0 + 6, s0 + len * 0.5, from, mid, 3.2);
-      // 鱼干就挂在 S 线的末尾：冰面上抓不住地，能按住这条线走到头才吃得到
-      b.coinLine(s0 + len * 0.5, s0 + len - 6, mid, ctx.d, 3.2);
-      b.fish(s0 + len - 10, ctx.d, FISH_H);
-    } else {
-      hazard(ctx, s0 + len * 0.5); // 滑行线在石头之前并到通路上
-      b.coinLine(s0 + 6, s0 + len * 0.5 - 10, from, ctx.d, 3.2);
-      b.coinLine(s0 + len * 0.5 - 10, s0 + len - 6, ctx.d, ctx.d, 3.2);
-    }
-  },
-
-  /** 深雪带：一排排深雪，每排留一条能走的通道 */
-  deep(ctx) {
-    const b = ctx.b;
-    const len = Math.min(b.rand(80, 110), ctx.c.left - 50);
-    const s0 = ctx.c.cut(len);
-    const rowLen = lerp(15, 11, ctx.df);
-    const lane = lerp(6.5, 4.2, ctx.df);
-    const lim = b.half - lane / 2 - 0.8;
-    let lane0 = clamp(ctx.d, -lim, lim);
-    for (let s = s0 + 6; s < s0 + len - rowLen; s += rowLen + 6) {
-      lane0 = clamp(b.rand(-lim, lim), lane0 - b.half * 0.5, lane0 + b.half * 0.5);
-      b.zone('deep', s, s + rowLen, -b.half - 1, lane0 - lane / 2);
-      b.zone('deep', s, s + rowLen, lane0 + lane / 2, b.half + 1);
-      b.coinLine(s - 1, s + rowLen + 1, lane0, lane0, 2.8);
-    }
-    ctx.d = lane0;
-  },
-
-  /** 侧风：整段被风吹向一边，要顶着风滑 */
-  wind(ctx) {
-    const b = ctx.b;
-    const len = Math.min(b.rand(70, 120), ctx.c.left - 50);
-    const s0 = ctx.c.cut(len);
-    const dir = b.sign();
-    b.zone('wind', s0, s0 + len, -b.half - 5, b.half + 5, dir * lerp(2.2, 4.2, ctx.df));
-    const from = ctx.d;
-    const fish = b.r() >= 0.5 || ctx.df <= 0.5; // 一半风区放鱼干，一半放石头
-    if (fish) ctx.d = -dir * b.half * 0.6; // 滑行线一路偏到上风一侧，鱼干就在线的末端：顶着风才吃得到
-    else ctx.d = -dir * b.half * 0.35;
-    b.coinLine(s0 + 6, s0 + len - 6, from, ctx.d, 3.4);
-    if (!fish && canHazard(ctx, s0 + len * 0.6)) hazard(ctx, s0 + len * 0.6);
-    if (fish) b.fish(s0 + len - 8, ctx.d, FISH_H);
-  },
-
-  /** 林间段：雪道收窄，两边紧贴着树。树在护栏外面，是装饰，撞不到 */
-  grove(ctx) {
-    const b = ctx.b;
-    const len = Math.min(b.rand(60, 100), ctx.c.left - 60);
-    const w = Math.max(8.5, b.width - lerp(1.6, 3.2, ctx.df));
-    ctx.c.cut(14, { width: w }); // 慢慢变窄
-    const s0 = ctx.c.cut(len, { width: w });
-    ctx.c.cut(14, { width: b.width }); // 恢复宽度
-    const from = ctx.d;
-    ctx.d = clamp(drift(ctx, b.half * 0.3), -(w / 2 - 2.6), w / 2 - 2.6);
-    b.coinLine(s0 - 10, s0 + len + 4, from, ctx.d, 3.6);
-    for (let s = s0 - 4; s < s0 + len; s += b.rand(4.5, 7)) {
-      for (const side of [-1, 1]) b.trees.push({ s: s + b.rand(-1, 1), d: side * (w / 2 + b.rand(0.9, 2.4)), size: b.rand(0.9, 1.35) });
-    }
-  },
-};
-
-/**
- * 按权重挑下一段地形，不和上一段相同
- * @param {object} ctx @param {string} last 上一段地形的名字
- */
-function pickTerrain(ctx, last) {
-  const wt = ctx.style.wt;
-  const total = Object.values(wt).reduce((a, b) => a + b, 0);
-  let name = last;
-  for (let tries = 0; tries < 20 && name === last; tries++) {
-    let x = ctx.b.r() * total;
-    name = 'glide';
-    for (const k of Object.keys(wt)) {
-      x -= wt[k];
-      if (x < 0) {
-        name = k;
-        break;
-      }
-    }
-  }
-  return name;
-}
-
-/**
- * 铺完一关：沿路线依次铺引导段、各段地形、缓冲段、收尾段
- * @returns {number} 终点前滑行线的横向位置
- */
-function lay(b, route, style, df) {
-  const c = new Cursor(b, route);
-  // 障碍名额：前几十关一个都没有，之后慢慢多起来，到最后一关也只有六七个
-  const ctx = { b, c, df, style, d: 0, budget: Math.max(0, Math.round(lerp(-1.6, 5.2, df) + b.r() * 1.6)), lastObs: 0 };
-  TERRAIN.glide(ctx, Math.min(64, c.left * 0.22), { safe: true, to: b.rand(-0.2, 0.2) * b.half });
-  let last = '';
-  ctx.rough = false; // 上一段地形是不是会一路腾空的（大起伏、雪包）
-  while (c.left > 150) {
-    last = pickTerrain(ctx, last);
-    TERRAIN[last](ctx);
-    ctx.rough = last === 'rollers' || last === 'moguls';
-    // 两段地形之间留一段缓冲：难度越高越短，但高速时也要有一秒钟左右走位的时间
-    TERRAIN.glide(ctx, Math.min(lerp(46, 34, df) * b.rand(0.8, 1.25), c.left * 0.6));
-  }
-  TERRAIN.glide(ctx, c.left - 6, { safe: true, boost: true }); // 收尾：踩上加速带冲进终点
-  // 弯道外侧种一排树，一眼就能看出转弯
-  for (const seg of route) {
-    if (Math.abs(seg.turn) < 30) continue;
-    const side = Math.sign(seg.turn);
-    for (let s = seg.s0 + 8; s < seg.s0 + seg.len - 4; s += b.rand(6, 10)) {
-      b.trees.push({ s, d: side * (b.half + b.rand(1.8, 3.4)), size: b.rand(0.85, 1.25) });
-    }
-  }
-  return ctx.d;
-}
-
-// -------------------------------------------------------------
-// 每张地图的雪道风格（顺序和 config.CHAPTERS 一致）
-//   w      这张图起点的雪道宽度（米），图内越往后越窄
-//   len    路线长度倍率；amp 地形剧烈程度的倍率
-//   wt     各地形的出现权重（越大越常见）
-// -------------------------------------------------------------
-const MAP_STYLE = [
-  { w: 16, len: 1.0, amp: 0.8, wt: { steep: 3, rollers: 3, moguls: 1 } }, // 初雪坡
-  { w: 14, len: 1.0, amp: 0.9, wt: { rollers: 3, grove: 3, moguls: 2, steep: 2, hollow: 1 } }, // 松林小径
-  { w: 16, len: 1.05, amp: 0.9, wt: { ice: 4, deep: 3, rollers: 2, moguls: 1, steep: 1 } }, // 冰湖
-  { w: 13, len: 1.05, amp: 1.15, wt: { steep: 4, hollow: 3, uphill: 2, rollers: 3, moguls: 1 } }, // 跳台峡谷
-  { w: 14, len: 1.05, amp: 1.0, wt: { wind: 4, moguls: 2, deep: 2, steep: 2, rollers: 1 } }, // 暴风雪之夜
-  { w: 14, len: 1.1, amp: 1.1, wt: { moguls: 4, ice: 2, hollow: 2, rollers: 2, steep: 1 } }, // 极光冰原
-  { w: 14, len: 1.1, amp: 1.0, wt: { rollers: 4, hollow: 2, uphill: 2, moguls: 2, grove: 2 } }, // 樱花雪谷
-  { w: 14, len: 1.1, amp: 1.15, wt: { moguls: 3, rollers: 3, steep: 2, hollow: 2, grove: 1 } }, // 糖果雪乡
-  { w: 13, len: 1.05, amp: 1.2, wt: { uphill: 3, steep: 3, hollow: 2, moguls: 2, wind: 1 } }, // 火山温泉
-  { w: 13, len: 1.15, amp: 1.2, wt: { steep: 2, hollow: 2, uphill: 2, rollers: 3, moguls: 3, ice: 2, deep: 2, wind: 2, grove: 1 } }, // 香菇仔之巅
+// 每章的首选玩法、混合玩法与终章标志地形。教学关优先展示首选玩法。
+const CHAPTER_ROUTES = [
+  ['megaRollers', 'bridge', 'grove', 'ridge', 'valley'],
+  ['bridge', 'grove', 'village', 'fork', 'tunnel'],
+  ['iceFall', 'tunnel', 'halfPipe', 'ridge', 'canyon'],
+  ['canyon', 'ridge', 'fork', 'megaRollers', 'bridge'],
+  ['village', 'tunnel', 'grove', 'bridge', 'village'],
+  ['iceFall', 'bridge', 'halfPipe', 'canyon', 'megaRollers'],
+  ['village', 'fork', 'grove', 'tunnel', 'bridge'],
+  ['mushroom', 'village', 'bridge', 'megaRollers', 'fork'],
+  ['geyser', 'canyon', 'ridge', 'halfPipe', 'tunnel'],
+  ['mushroom', 'canyon', 'fork', 'village', 'avalanche'],
 ];
 
-/** 关卡总数（10 张地图 × 20 关 = 200） */
-export const LEVEL_COUNT = CHAPTERS.length * PER_CHAPTER;
-
-/** 每张地图的关卡数（从 config.js 转出，方便其他模块沿用原来的导入路径） */
-export { PER_CHAPTER };
-
-/**
- * 生成指定关卡的完整数据
- * @param {number} id 关卡号（1 开始）
- * @returns {object} 关卡数据
- */
-export function getLevel(id) {
-  const map = Math.floor((id - 1) / PER_CHAPTER); // 第几张地图（0 开始）
-  const q = ((id - 1) % PER_CHAPTER) / (PER_CHAPTER - 1); // 图内进度 0~1
-  const chapter = CHAPTERS[map];
-  const style = MAP_STYLE[map];
-  // 难度：每张地图占 0.1，图内从低到高；每张图的第一关再低 0.06（刚换地图先缓一缓）
-  const df = clamp(map / 10 + q * 0.1 - 0.06 * (1 - q), 0, 1);
-  const rm = rng(id * 131 + 5);
-  const b = new LevelBuilder(id, {
-    width: style.w - lerp(0, 3.2, q),
-    slope: 0.12,
-    roll: lerp(0.035, 0.075, df), // 普通路段的缓起伏：越往后越明显
-    macro: { amp: lerp(0.02, 0.045, df), period: 120 + rm() * 120 },
-  });
-  const target = Math.round(lerp(330, 880, (id - 1) / (LEVEL_COUNT - 1)) * style.len);
-
-  b.piece(34, { slope: 0.1, wave: null }); // 起点：弹弓区域
-  const route = planRoute(b, df, target, b.s);
-  const line = lay(b, route, style, df);
-  b.piece(26, { slope: 0.08, wave: null }); // 终点门
-  b.finishS = b.s + 8;
-  b.piece(70, { slope: 0.01, wave: null }); // 终点后的缓冲区
-  b.coinLine(b.finishS - 14, b.finishS + 6, line, 0, 2.2);
-  cleanup(b);
-  return {
-    id,
-    chapter,
-    diff: df,
-    pieces: b.pieces,
-    obstacles: b.obstacles,
-    coins: b.coins,
-    fish: pickFish(b),
-    boosts: b.boosts,
-    ramps: [],
-    zones: b.zones,
-    flags: [],
-    trees: b.trees,
-    finishS: b.finishS,
-  };
-}
-
-/**
- * 清理：删掉起点附近的障碍；删掉和障碍重叠的金币和鱼干
- * @param {LevelBuilder} b
- */
-function cleanup(b) {
-  const near = (o, x, r) => Math.abs(o.s - x.s) < r && Math.abs(o.d - x.d) < r;
-  b.obstacles = b.obstacles.filter((o) => o.s > 120 && !b.boosts.some((x) => near(o, x, 2.5)));
-  b.coins = b.coins.filter((c) => !b.obstacles.some((o) => near(c, o, o.r + 0.9)));
-  b.fishCand = b.fishCand.filter((c) => !b.obstacles.some((o) => near(c, o, o.r + 0.9)));
-}
-
-/**
- * 从候选点里挑 3 条鱼干：前/中/后三段各一条，保证分布均匀
- *   哪一段没有候选，就在这一段中间的金币线上补一个；
- *   相邻两条尽量放在同一侧——两条鱼干又近又分列雪道两边的话，根本来不及横过去
- * @param {LevelBuilder} b
- */
-function pickFish(b) {
-  const end = b.finishS;
-  for (let k = 0; k < 3; k++) {
-    const a = (end * k) / 3, z = (end * (k + 1)) / 3;
-    if (b.fishCand.some((f) => f.s >= a && f.s < z)) continue;
-    const mid = (a + z) / 2;
-    let best = null;
-    for (const c of b.coins) if (c.s > a + 20 && c.s < z - 20 && (!best || Math.abs(c.s - mid) < Math.abs(best.s - mid))) best = c;
-    if (best) b.fishCand.push({ s: best.s, d: best.d, h: FISH_H });
+/** 用一条不经过屋体或断崖的引导线串联地形。高层奖励线独立布置。 */
+class Mountain {
+  /** 每关持有自己的随机源、横向引导点、表面和奖励。 */
+  constructor(id, chapter, difficulty, variant) {
+    this.id = id;
+    this.chapter = chapter;
+    this.diff = difficulty;
+    this.r = rng(id * 7919 + 13 + variant * 104729);
+    this.width = lerp(18, 14.5, difficulty);
+    this.s = 0;
+    this.pieces = [];
+    this.sections = [];
+    this.structures = [];
+    this.springs = [];
+    this.line = [{ s: 0, d: 0 }];
+    this.obstacles = [];
+    this.coins = [];
+    this.fish = [];
+    this.boosts = [];
+    this.zones = [];
+    this.ramps = [];
+    this.flags = [];
+    this.trees = [];
+    this.avalanche = null;
   }
-  const res = [];
-  let lastD = 0;
-  for (let k = 0; k < 3; k++) {
-    const a = (end * k) / 3, z = (end * (k + 1)) / 3;
-    const pool = b.fishCand.filter((f) => f.s >= a && f.s < z && !res.includes(f));
-    if (pool.length) {
-      // 离上一条鱼干的横向位置越近越优先
-      pool.sort((x, y) => Math.abs(x.d - lastD) - Math.abs(y.d - lastD));
-      const f = pool[Math.floor(b.r() * b.r() * pool.length)];
-      lastD = f.d;
-      res.push(f);
+
+  /** 取指定范围随机数。 */
+  rand(min, max) {
+    return lerp(min, max, this.r());
+  }
+
+  /** 决定本段分岔在雪道哪侧。 */
+  sign() {
+    return this.r() < 0.5 ? -1 : 1;
+  }
+
+  /** 距离按水平投影计，坡度为落差除以水平距离。 */
+  piece(length, slope = 0.11, options = {}) {
+    const len = Math.round(length);
+    this.pieces.push({ len, slope, width: this.width, turn: 0, ...options });
+    this.s += len;
+  }
+
+  /** 把长直下坡拆成蓄速与回升，保持总落差，不让林间、半管和连接段退化为平滑传送带。 */
+  bowl(length, mean, grade) {
+    const down = Math.round(length * 0.59);
+    const up = length - down;
+    this.piece(down, (mean * length + grade * up) / down);
+    this.piece(up, -grade);
+  }
+
+  /** 记录安全线上的转向点。 */
+  guide(distance, offset) {
+    this.line.push({ s: distance, d: offset });
+  }
+
+  /** 记录屋体、桥梁或隧道，并沿可达的上层铺设高价值金币串。 */
+  structure(type, start, end, center, width, height, rise = 0) {
+    const deck = { id: this.structures.length + 1, type, s0: start, s1: end, d: center, w: width, h: height, rise, style: this.chapter.id };
+    this.structures.push(deck);
+    if (type === 'tunnel' || height < 0.12) return;
+    for (let pos = start + 2; pos < end; pos += 2.3) {
+      this.coins.push({ s: pos, d: center, h: deckHeight(deck, pos, center) + 0.95 });
     }
   }
-  // 不够 3 条时（整关连一枚金币都没有），沿中线补
-  while (res.length < 3) res.push({ s: 90 + (end - 130) * (res.length / 3 + 0.15), d: 0, h: FISH_H });
-  return res.sort((x, y) => x.s - y.s).map((f) => ({ ...f }));
+
+  /** 记录危险区或加速区，宽度由当前雪道决定。 */
+  zone(type, start, end, left, right, strength = 0) {
+    this.zones.push({ type, s0: start, s1: end, d0: left, d1: right, strength });
+  }
+
+  /** 先俯冲后反爬；坡顶收缓再出坡，避免高速玩家直接跳过下一整段。 */
+  valley(type) {
+    const big = type === 'valley' || type === 'iceFall';
+    const depth = (big ? 16 + 34 * this.diff : 10 + 15 * this.diff) * this.rand(0.93, 1.08);
+    const rise = (big ? 4.8 + 15.5 * this.diff : 3.6 + 7 * this.diff) * this.rand(0.94, 1.06);
+    const descent = Math.ceil(depth / (0.38 + 0.49 * this.diff));
+    const climb = Math.ceil(rise / (0.24 + 0.36 * this.diff));
+    if (type === 'iceFall') this.zone('ice', this.s, this.s + descent + 8, -this.width / 2, this.width / 2);
+    this.piece(descent, depth / descent);
+    this.piece(6, 0.03);
+    this.piece(climb, -rise / climb);
+    this.piece(7, -0.105);
+    this.piece(5, -0.105, { hop: true });
+    this.piece(15, 0.29, { hop: true });
+    this.piece(25 + 14 * this.diff, 0.065);
+  }
+
+  /** 连续反坡：低速玩家能贴地通过，高速玩家沿坡顶切线飞跃。 */
+  rollers() {
+    const count = this.diff > 0.44 ? 3 : 2;
+    for (let index = 0; index < count; index++) {
+      this.piece(22 + this.diff * 9, 0.38 + 0.27 * this.diff);
+      this.piece(16 + this.diff * 7, -0.24 - 0.15 * this.diff);
+      this.piece(4, -0.095);
+      this.piece(4, -0.095, { hop: true });
+      this.piece(9, 0.27, { hop: true });
+    }
+    this.piece(24, 0.055);
+  }
+
+  /** 同一侧排列雪屋或高台。首段有引坡，后续屋檐逐级降低，街道始终留在另一侧。 */
+  highRoad(type, side) {
+    const start = this.s;
+    const center = side * this.width * 0.245;
+    const width = this.width * 0.415;
+    const roof = type === 'village';
+    const count = roof ? (this.diff < 0.2 ? 1 : 3) : type === 'canyon' ? 2 : 1;
+    const span = roof ? 32 : 44;
+    const gap = roof ? 6 : 10 + Math.round(this.diff * 8);
+    this.piece(16, 0.18);
+    for (let index = 0; index < count; index++) {
+      const kind = roof ? 'roof' : index ? 'platform' : type === 'bridge' ? 'bridge' : 'fork';
+      const length = span + (index ? 0 : 18);
+      this.structure(kind, this.s, this.s + length, center, width, 5.2 - index * 0.75, index ? 0 : 20);
+      this.piece(length, 0.085, { edge: type === 'canyon' && this.diff > 0.45 ? 'cliff' : 'fence' });
+      if (index + 1 < count) this.piece(gap, 0.12);
+    }
+    this.guide(start + 14, -side * 2.8);
+    this.guide(this.s + 2, -side * 2.8);
+    this.piece(26, 0.13);
+  }
+
+  /** 偏侧木桥：提前给出金币引导和走位空间，桥后留足直路再转弯。 */
+  crossing(side) {
+    const center = side * 3.45;
+    const width = Math.max(3.85, 6.4 - 3.65 * this.diff);
+    this.bowl(Math.round(45 + 32 * this.diff), 0.095, 0.16);
+    const length = 21 + Math.round(16 * this.diff);
+    // 高级桥在风向袋之后迎来一股侧风，保留桥头的反应时间，不把站定玩家直接吹下去。
+    if (this.diff > 0.32) this.zone('wind', this.s - 9, this.s + length - 5, -this.width / 2, this.width / 2, -side * (2.6 + 1.55 * this.diff));
+    this.guide(this.s - 24, center);
+    this.structure('bridge', this.s - 2, this.s + length + 2, center, width, 0.08);
+    this.piece(length, 0.07, { gap: true });
+    this.guide(this.s + 23, center);
+    this.piece(38, 0.12);
+  }
+
+  /** 拼装一个完整玩法段，并给下一段留出落地、转向或恢复速度的时间。 */
+  section(type) {
+    const start = this.s;
+    const side = this.sign();
+    const half = this.width / 2;
+    const section = { type, s0: start };
+    this.sections.push(section);
+    switch (type) {
+      case 'valley': case 'iceFall': case 'ridge':
+        this.valley(type);
+        break;
+      case 'megaRollers':
+        this.rollers();
+        break;
+      case 'tunnel': {
+        const length = 38 + Math.round(this.diff * 32);
+        this.piece(16, 0.08);
+        this.structure('tunnel', this.s, this.s + length, 0, this.width + 1, 6.2);
+        this.piece(length, 0.14);
+        this.piece(16, 0.075);
+        break;
+      }
+      case 'bridge': case 'fork': case 'village': case 'canyon':
+        this.highRoad(type, side);
+        break;
+      case 'crossing':
+        this.crossing(side);
+        break;
+      case 'halfPipe':
+        this.bowl(94, 0.15, 0.16 + 0.12 * this.diff);
+        this.guide(start + 28, side * 3.8);
+        this.guide(start + 72, -side * 3.8);
+        break;
+      case 'geyser': case 'mushroom':
+        this.piece(32, 0.17);
+        this.springs.push({ type, s: this.s, d: side * 3.5, w: 4.6, vy: type === 'geyser' ? 8 : 9.5 });
+        this.guide(this.s, -side * 2.7);
+        this.piece(94, 0.055);
+        break;
+      case 'avalanche':
+        this.avalanche = { start: -70, speed: 23 + 3 * this.diff };
+        this.valley('ridge');
+        break;
+      case 'grove':
+        this.bowl(83, 0.15, 0.14 + 0.12 * this.diff);
+        this.guide(start + 35, side * 3);
+        this.guide(start + 66, -side * 2.4);
+        for (let pos = start; pos < this.s; pos += 6) {
+          this.trees.push({ s: pos, d: this.sign() * (half + 2), size: this.rand(0.9, 1.35) });
+        }
+        break;
+      default:
+        throw new Error(`未知地形 ${type}`);
+    }
+    section.s1 = this.s;
+    // 未指定走位的坡段保持一条可预测的飞行线，在空中不强迫玩家大幅变向。
+    if (this.line[this.line.length - 1].s < start) {
+      const target = side * this.rand(1.3, 3.1);
+      this.guide(start + 14, target);
+      this.guide(this.s - 6, target);
+    }
+  }
+}
+
+/** 章节教学习惯先易后难，10、20 关安排标志性组合；首关单独设计为完整试玩路线。 */
+function itinerary(level, stage) {
+  if (level.id === 1) return ['valley', 'grove', 'tunnel', 'megaRollers', 'village'];
+  const signature = CHAPTER_ROUTES[level.chapter.id - 1];
+  const finale = stage === 20;
+  const goal = 4 + Math.floor(level.diff * 4.8) + Number(stage >= 14) + Number(finale);
+  const route = ['valley'];
+  const pool = [...new Set([...signature.slice(0, 4), 'ridge', 'megaRollers', 'tunnel', 'bridge', 'grove'])];
+  const feature = stage <= 3 ? signature[0] : signature[(stage - 1) % 4];
+  route.push(feature);
+  // 支线从一开始就可选，必经的偏侧栈桥在后续章节逐步加入。
+  const needsBridge = level.id > 20 && (stage * 7 + level.chapter.id * 3) % 20 < Math.min(18, 1 + 20 * level.diff);
+  while (route.length < goal - 1 - Number(needsBridge)) {
+    const choices = pool.filter((type) => !route.slice(-2).includes(type));
+    route.push(choices[Math.floor(level.r() * choices.length)]);
+  }
+  const last = finale ? signature[4] : stage === 10 ? signature[0] : signature[stage % 4];
+  if (route[route.length - 1] === last) route.push(last === 'ridge' ? 'grove' : 'ridge');
+  route.push(last);
+  if (needsBridge) route.splice(2 + level.id % (route.length - 2), 0, 'crossing');
+  // 熟悉主题后交换开场顺序，避免所有关卡都从同一个山谷开局；桥前始终留出教学段。
+  if (stage > 3 && stage % 3 !== 0 && !['megaRollers', 'ridge'].includes(feature)) {
+    [route[0], route[1]] = [route[1], route[0]];
+  }
+  return route;
+}
+
+/** 分段按转弯边界切开，纵剖面长度保持不变；坡顶、桥面和奖励都按原里程采样。 */
+function bendRoute(level) {
+  const route = planRoute(level, level.diff, level.finishS, 0);
+  const pieces = [];
+  let distance = 0, index = 0;
+  for (const piece of level.pieces) {
+    const end = distance + piece.len;
+    while (distance < end) {
+      const bend = route[index];
+      const boundary = bend ? Math.round(bend.s0 + bend.len) : end;
+      const len = Math.min(end, boundary) - distance;
+      if (len > 0) {
+        pieces.push({ ...piece, len, turn: bend ? bend.turn * len / bend.len : 0 });
+        distance += len;
+      }
+      if (distance >= boundary) index++;
+    }
+  }
+  level.pieces = pieces;
+}
+
+/** 用相邻引导点插值得到金币线和障碍留出的通路。 */
+function laneAt(level, distance) {
+  const line = level.line;
+  for (let index = 1; index < line.length; index++) {
+    const from = line[index - 1], to = line[index];
+    if (distance <= to.s) return lerp(from.d, to.d, (distance - from.s) / (to.s - from.s));
+  }
+  return line[line.length - 1].d;
+}
+
+/** 把金币抬到起跳轨迹附近；鱼干放在俯冲、分岔和终点前的独立收集窗口。 */
+function rewards(level) {
+  const crests = [];
+  let position = 0, wasLip = false;
+  for (const part of level.pieces) {
+    if (part.hop && !wasLip) crests.push(position + part.len - 3);
+    wasLip = part.hop;
+    position += part.len;
+  }
+  for (let pos = 26; pos < level.finishS; pos += 5) {
+    const offset = laneAt(level, pos);
+    const lip = crests.find((start) => pos > start && pos - start < 28);
+    const bank = level.sections.find((part) => part.type === 'halfPipe' && pos >= part.s0 && pos <= part.s1);
+    const bankH = bank ? 3.6 * (2 * offset / level.width) ** 2 * Math.min(1, (pos - bank.s0) / 14, (bank.s1 - pos) / 14) : 0;
+    const height = lip ? Math.sin((pos - lip) * Math.PI / 28) * (1.35 + level.diff * 1.8) : bankH;
+    level.coins.push({ s: pos, d: offset, h: 0.95 + height });
+  }
+  // 优先选稳定的落地区：高速玩家可能从前一个坡顶一直飞到下一段中部。
+  const candidates = level.sections.slice(1, -1).filter((part) => ['tunnel', 'grove', 'village', 'bridge', 'fork', 'canyon', 'crossing'].includes(part.type));
+  const middle = candidates.sort((first, second) => Math.abs(first.s0 - level.finishS / 2) - Math.abs(second.s0 - level.finishS / 2))[0];
+  const slot = middle || level.sections[Math.floor(level.sections.length / 2)];
+  const middlePos = slot.type === 'crossing' ? slot.s1 - 47 : slot.s0 + (middle ? 45 : 14);
+  const places = [level.sections[0].s0 + 25, middlePos, level.finishS - (level.id === 1 ? 35 : 12)];
+  for (const pos of places) {
+    const offset = laneAt(level, pos);
+    level.fish.push({ s: pos, d: offset, h: 1.35 });
+  }
+  // 部分村庄的第二颗星需要主动选择雪屋引坡，但不影响走街道通关。
+  const roof = level.structures.find((deck) => deck.type === 'roof' && deck.rise && deck.s0 > 180 && deck.s0 < level.finishS - 130);
+  if (roof && level.id % 3 === 0) {
+    const pos = roof.s0 + roof.rise + 5;
+    level.fish[1] = { s: pos, d: roof.d, h: deckHeight(roof, pos, roof.d) + 1.1 };
+  }
+  level.coins.sort((left, right) => left.s - right.s);
+}
+
+/** 从实际反坡、起跳、转弯、结构、反应窗口、路障及环境七项计算难度。 */
+function measureDifficulty(level) {
+  // 同一反坡可能跨多个弯道分界；连续爬升累加，起跳和跨谷只计一次。
+  let climb = 0, rise = 0, jumps = level.springs.length, onLip = false;
+  for (const piece of level.pieces) {
+    climb = piece.slope < 0 ? climb - piece.slope * piece.len : 0;
+    rise = Math.max(rise, climb);
+    if (piece.hop && !onLip) jumps++;
+    onLip = piece.hop;
+  }
+  const bends = level.pieces.reduce((sum, piece) => sum + Math.abs(piece.turn), 0);
+  const bridges = level.sections.filter((part) => part.type === 'crossing').length;
+  const last = level.line.length - 1;
+  const moves = level.line.slice(1).reduce((sum, point, index) => sum + Math.abs(point.d - level.line[index].d), 0);
+  const factors = [rise / 21, (jumps + 2 * bridges) / 9, bends / 740, (level.structures.length + bridges) / 8,
+    moves / (last * 4) + bridges * 0.23, level.obstacles.length / 6, (level.zones.length + (level.avalanche ? 3 : 0)) / 5];
+  const weights = [25, 20, 15, 15, 10, 10, 5];
+  return Math.round(factors.reduce((total, factor, index) => total + weights[index] * clamp(factor, 0, 1), 0));
+}
+
+/** 生成一条候选路线；种子只取决于关号和候选序号。 */
+function buildCourse(id, map, stage, difficulty, variant) {
+  const level = new Mountain(id, CHAPTERS[map], difficulty, variant);
+  level.piece(39, 0.1);
+  for (const type of itinerary(level, stage)) {
+    if (level.sections.length && id !== 1) {
+      const start = level.s;
+      const side = level.sign();
+      level.bowl(Math.round(26 + 14 * difficulty), 0.135, 0.13 + 0.07 * difficulty);
+      if (level.r() < 0.9 * difficulty && type !== 'crossing') {
+        level.obstacles.push({ type: 'rock', s: start + 14, d: side * (level.width / 2 - 2.2), r: 1, top: 1.3, size: 1 });
+      }
+      if (type === 'valley' || type === 'ridge') level.boosts.push({ s: start + 9, d: 0, w: 4.5, len: 5 });
+      if (map === 4 || (map >= 5 && level.r() < 0.27)) {
+        level.zone('wind', start + 1, level.s, -level.width / 2, level.width / 2, side * level.rand(1.3, 2.7));
+      } else if (map > 0 && level.r() < 0.4) {
+        level.zone('deep', start + 3, level.s - 3, side > 0 ? 3.8 : -level.width / 2, side > 0 ? level.width / 2 : -3.8);
+      }
+    }
+    level.section(type);
+  }
+  if (id === 1) {
+    // 教学关在收集完第三条鱼干后飞过终点，不要求手动跳跃。
+    level.piece(16, 0.24);
+    level.piece(8, -0.17);
+    level.piece(5, -0.14, { hop: true });
+    level.piece(9, 0.27, { hop: true });
+  } else {
+    // 最后一段先收住飞行再上缓坡，避免高速越过终点前的鱼干。
+    level.piece(34, 0.04);
+    level.piece(18, -0.08);
+    level.piece(11, 0.08);
+  }
+  level.finishS = level.s;
+  level.guide(level.finishS - 30, 0);
+  level.piece(84, 0.012);
+  // 除终章外，先在整十关体验短时追逐；雪崩只在对应关卡启用。
+  if (map >= 7 && stage === 10) level.avalanche = { start: -90, speed: 15 + map * 0.8 };
+  return level;
+}
+
+/** 用几何评分筛选超出章节区间的组合，不在玩家设备上跑物理模拟。 */
+export function getLevel(id) {
+  const map = Math.floor((id - 1) / PER_CHAPTER);
+  const stage = (id - 1) % PER_CHAPTER + 1;
+  const progress = (stage - 1) / (PER_CHAPTER - 1);
+  const difficulty = clamp((map + progress) / CHAPTERS.length - 0.035 * (1 - progress), 0, 1);
+  // 基础山谷和起跳本身就有操作成本，终章保留综合挑战的余量。
+  const target = Math.round(22 + 68 * difficulty + (stage % 10 === 0 ? 4 : 0));
+  let best;
+  for (let variant = 0; variant < 4; variant++) {
+    const level = buildCourse(id, map, stage, difficulty, variant);
+    bendRoute(level);
+    level.rating = measureDifficulty(level);
+    if (!best || Math.abs(level.rating - target) < Math.abs(best.rating - target)) best = level;
+    if (Math.abs(best.rating - target) <= 10 || id === 1) break;
+  }
+  best.targetRating = target;
+  rewards(best);
+  return best;
 }
