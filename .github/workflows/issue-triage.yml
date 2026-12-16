@@ -1,0 +1,172 @@
+name: Issue Triage
+
+on:
+  issues:
+    types: [opened, edited, reopened]
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: write
+
+concurrency:
+  group: issue-triage-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    name: Rule-based Intake & Triage
+    if: >-
+      vars.ENABLE_AUTO_TRIAGE != 'false' &&
+      !github.event.issue.pull_request &&
+      github.event.issue.state == 'open' &&
+      github.actor != 'github-actions[bot]' &&
+      (github.event_name != 'issue_comment' || github.event.comment.user.type != 'Bot')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Classify & update idempotent intake comment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const issue = context.payload.issue;
+            const number = issue.number;
+            const owner = context.repo.owner;
+            const repo = context.repo.repo;
+            const body = issue.body || '';
+            const title = issue.title || '';
+            const labels = (issue.labels || []).map((l) => l.name);
+
+            // 若维护者已进入确认/开发中/待发布/已发布状态，不再覆盖状态或打扰
+            const LOCKED_STATUS = new Set([
+              'status:confirmed',
+              'status:in-progress',
+              'status:pending-release',
+              'status:released',
+            ]);
+            if (labels.some((l) => LOCKED_STATUS.has(l))) {
+              core.info(`Issue #${number} 已处于维护者流转状态，跳过自动收件分流。`);
+              return;
+            }
+
+            // 合并正文与非机器人补充评论，用于判断用户是否已经补齐缺失项
+            const comments = await github.paginate(github.rest.issues.listComments, {
+              owner,
+              repo,
+              issue_number: number,
+              per_page: 100,
+            });
+            const MARKER = '<!-- intake:v1 -->';
+            const existingBotComment = comments.find(
+              (c) => c.user?.type === 'Bot' && (c.body || '').includes(MARKER)
+            );
+            const authorFollowUps = comments
+              .filter((c) => c.user?.login === issue.user?.login && !(c.body || '').includes(MARKER))
+              .map((c) => c.body || '')
+              .join('\n');
+
+            // 解析 GitHub Issue 表单生成的 "### 字段名" 段落
+            const sections = new Map();
+            const parts = body.split(/^###\s+/m);
+            for (const part of parts.slice(1)) {
+              const nl = part.indexOf('\n');
+              if (nl < 0) continue;
+              const heading = part.slice(0, nl).trim();
+              const val = part.slice(nl + 1).trim();
+              sections.set(heading, val);
+            }
+
+            const isValidField = (val) => {
+              if (!val) return false;
+              const v = val.trim();
+              if (!v || v === '_No response_' || v === '无' || v === '无。') return false;
+              return v.length >= 2;
+            };
+
+            const hasBug = labels.includes('bug') || /^\[Bug\]/i.test(title);
+            const hasFeat = labels.includes('enhancement') || /^\[建议\]/.test(title);
+            const hasQ = labels.includes('question') || /^\[咨询\]/.test(title);
+
+            const requiredMap = hasBug
+              ? [
+                  ['当前版本号', '当前版本号（游戏内「设置」底部可查看）'],
+                  ['运行环境与平台', '运行环境与平台（浏览器/系统/小游戏平台）'],
+                  ['最小复现步骤', '最小复现步骤'],
+                  ['实际结果', '实际结果'],
+                  ['预期结果', '预期结果'],
+                ]
+              : hasFeat
+                ? [
+                    ['使用场景', '使用场景'],
+                    ['遇到的困难或不足', '遇到的困难或不足'],
+                    ['期望结果', '期望结果'],
+                  ]
+                : hasQ
+                  ? [
+                      ['你想完成的任务或疑问', '想完成的任务或疑问'],
+                      ['已经尝试过的方法', '已经尝试过的方法'],
+                    ]
+                  : [];
+
+            const known = [];
+            const missing = [];
+            if (requiredMap.length) {
+              for (const [key, desc] of requiredMap) {
+                const v = sections.get(key);
+                if (isValidField(v)) {
+                  known.push(`${key}已提供`);
+                } else if (authorFollowUps.trim().length >= 12) {
+                  // 作者已在评论里补充了文字内容，不再死板追问，转交维护者评估
+                  known.push('已在评论补充说明');
+                } else {
+                  missing.push(desc);
+                }
+              }
+            } else if (body.trim().length + authorFollowUps.trim().length < 15) {
+              missing.push('问题详情、版本号与复现步骤');
+            }
+
+            const nextStatus = missing.length ? 'status:needs-info' : 'status:triage';
+            const cleanLabels = labels.filter((l) => l !== 'status:needs-info' && l !== 'status:triage');
+            if (!cleanLabels.includes(nextStatus)) cleanLabels.push(nextStatus);
+
+            // 仅在标签集合有变化时更新，减少噪音
+            const sameLabels =
+              cleanLabels.length === labels.length && cleanLabels.every((l) => labels.includes(l));
+            if (!sameLabels) {
+              await github.rest.issues.setLabels({ owner, repo, issue_number: number, labels: cleanLabels });
+            }
+
+            const summaryTitle = title.replace(/^\[(Bug|建议|咨询)\]\s*/i, '').trim() || `#${number}`;
+            const lines = [
+              MARKER,
+              `你好 @${issue.user.login}，已收到关于「${summaryTitle}」的反馈。`,
+              '',
+              `- **目前可以确认**：${known.length ? [...new Set(known)].join('、') : '已记录反馈主题'}。`,
+            ];
+            if (missing.length) {
+              lines.push(`- **还需要补充**：${missing.join('；')}（直接编辑主楼或回复本贴即可，补充后会自动刷新状态）。`);
+            }
+            lines.push('- **隐私提醒**：请勿粘贴账号凭据、私人数据或完整敏感日志。');
+            lines.push(
+              `- **下一步**：${missing.length ? '等待你补充上述信息后进入评估' : '信息基本齐全，已标记为 `status:triage` 等待维护者评估与复现'}。`
+            );
+
+            const commentBody = lines.join('\n');
+            if (existingBotComment) {
+              if (existingBotComment.body !== commentBody) {
+                await github.rest.issues.updateComment({
+                  owner,
+                  repo,
+                  comment_id: existingBotComment.id,
+                  body: commentBody,
+                });
+              }
+            } else {
+              await github.rest.issues.createComment({
+                owner,
+                repo,
+                issue_number: number,
+                body: commentBody,
+              });
+            }

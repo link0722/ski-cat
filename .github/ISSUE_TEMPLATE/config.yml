@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 在线试玩（最新网页版）
+    url: https://link0722.github.io/ski-cat/
+    about: 打开最新版暹罗猫滑雪并核对设置中的版本号
+  - name: 贡献指南与开发文档
+    url: https://github.com/link0722/ski-cat/blob/main/CONTRIBUTING.md
+    about: 查看本地运行、测试命令、分支规范与提交流程
+  - name: 私密安全问题报告（Security Advisories）
+    url: https://github.com/link0722/ski-cat/security/advisories/new
+    about: 如涉及安全漏洞或隐私问题，请通过非公开渠道报告

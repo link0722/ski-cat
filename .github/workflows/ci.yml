@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docs-check:
+    name: Docs & Version Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check Markdown links, version sync & release manifest
+        run: npm run check:docs
+
+  verify:
+    name: Verify (Checks, Levels & Build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install devDependencies (esbuild)
+        run: npm ci
+
+      - name: Syntax check all JS/MJS modules
+        run: |
+          find js tools -type f \( -name '*.js' -o -name '*.mjs' \) -print0 | xargs -0 -n1 node --check
+
+      - name: Offline SW manifest & minigame check
+        run: npm run check
+
+      - name: Terrain & physics invariants
+        run: npm run check:terrain
+
+      - name: Progression & save migration check
+        run: npm run check:progression
+
+      - name: Full 1000-level solvability & 3-fish check
+        run: node tools/check-levels.mjs 1 1000
+
+      - name: Production minigame build smoke
+        run: |
+          npm run build
+          test -s dist/weixin/game.js
+          test -s dist/douyin/game.js

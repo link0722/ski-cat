@@ -1,0 +1,225 @@
+name: Release & Verify
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "目标版本号（如 2.5.0，须与 js/version.js、package.json、CHANGELOG.md 一致）"
+        required: true
+        type: string
+      mode:
+        description: "执行模式：draft（默认草稿预演）/ publish（正式发版并核验线上）/ feedback-only（仅重跑回访）"
+        required: true
+        default: draft
+        type: choice
+        options:
+          - draft
+          - publish
+          - feedback-only
+      dry_run_feedback:
+        description: "回访阶段先仅演练输出（dry-run），不真正发评论/关闭 Issue"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-production
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: 1. Validate Version & Manifest
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      sha: ${{ steps.check.outputs.sha }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate branch, version, changelog & tag uniqueness
+        id: check
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_MODE: ${{ inputs.mode }}
+          REF_NAME: ${{ github.ref_name }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          VER="${INPUT_VERSION#v}"
+          if [[ "$REF_NAME" != "main" ]]; then
+            echo "正式发布仅允许在 main 分支执行，当前分支：$REF_NAME"
+            exit 1
+          fi
+          npm run check:docs
+          PKG_VER=$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")
+          if [[ "$PKG_VER" != "$VER" ]]; then
+            echo "输入版本 ($VER) 与 package.json ($PKG_VER) 不一致"
+            exit 1
+          fi
+          node tools/release-notes.mjs "$VER" --out /tmp/release-notes.md
+          if [[ "$INPUT_MODE" != "feedback-only" ]]; then
+            if git rev-parse "v$VER" >/dev/null 2>&1; then
+              echo "Tag v$VER 已存在，禁止覆盖已发布版本；如仅需补发回访请选用 mode=feedback-only"
+              exit 1
+            fi
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "sha=$TARGET_SHA" >> "$GITHUB_OUTPUT"
+
+  test-and-package:
+    name: 2. Test & Package Minigames
+    needs: validate
+    if: inputs.mode != 'feedback-only'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout pinned SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install & run full test suite
+        run: |
+          npm ci
+          npm run check
+          npm run check:terrain
+          npm run check:progression
+          node tools/check-levels.mjs 1 1000
+
+      - name: Build & archive minigame packages with SHA256SUMS
+        env:
+          VER: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          npm run build
+          mkdir -p release-assets
+          (cd dist/weixin && zip -qr "../../release-assets/ski-cat-weixin-v${VER}.zip" .)
+          (cd dist/douyin && zip -qr "../../release-assets/ski-cat-douyin-v${VER}.zip" .)
+          node tools/release-notes.mjs "$VER" --out release-assets/RELEASE_NOTES.md
+          (cd release-assets && sha256sum *.zip > SHA256SUMS.txt)
+          ls -lh release-assets
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-v${{ needs.validate.outputs.version }}
+          path: release-assets/
+          retention-days: 30
+
+  publish:
+    name: 3. Create GitHub Release
+    needs: [validate, test-and-package]
+    if: inputs.mode != 'feedback-only'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download packaged artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-v${{ needs.validate.outputs.version }}
+          path: release-assets
+
+      - name: Create Release (draft or published)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VER: ${{ needs.validate.outputs.version }}
+          SHA: ${{ needs.validate.outputs.sha }}
+          MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          FLAGS=(--target "$SHA" --title "v${VER}" --notes-file release-assets/RELEASE_NOTES.md)
+          if [[ "$MODE" == "draft" ]]; then
+            FLAGS+=(--draft)
+          fi
+          gh release create "v${VER}" \
+            "release-assets/ski-cat-weixin-v${VER}.zip" \
+            "release-assets/ski-cat-douyin-v${VER}.zip" \
+            "release-assets/SHA256SUMS.txt" \
+            "${FLAGS[@]}"
+
+  verify-live:
+    name: 4. Verify Live Web Deployment
+    needs: [validate, publish]
+    if: inputs.mode == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Poll GitHub Pages for target version
+        env:
+          VER: ${{ needs.validate.outputs.version }}
+        run: |
+          set -euo pipefail
+          URL_INDEX="https://link0722.github.io/ski-cat/"
+          URL_VER="https://link0722.github.io/ski-cat/js/version.js"
+          for i in $(seq 1 20); do
+            STATUS=$(curl -sS -o /dev/null -w "%{http_code}" "${URL_INDEX}?t=$(date +%s)" || echo "000")
+            BODY=$(curl -sS "${URL_VER}?t=$(date +%s)" || true)
+            echo "第 ${i} 次线上探测：index=${STATUS} | version.js=${BODY}"
+            if [[ "$STATUS" == "200" && "$BODY" == *"'${VER}'"* ]]; then
+              echo "线上版本 v${VER} 验证通过！"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "超时未在 GitHub Pages 检测到 v${VER}，已停止后续回访通知！"
+          exit 1
+
+  feedback:
+    name: 5. Follow-up Issues (Post-Verify)
+    needs: [validate, verify-live]
+    if: >-
+      always() &&
+      vars.ENABLE_AUTO_FEEDBACK != 'false' &&
+      needs.validate.result == 'success' &&
+      (
+        (inputs.mode == 'publish' && needs.verify-live.result == 'success') ||
+        inputs.mode == 'feedback-only'
+      )
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout pinned SHA
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run idempotent Issue follow-up
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          VER: ${{ needs.validate.outputs.version }}
+          DRY_RUN: ${{ inputs.dry_run_feedback }}
+        run: |
+          set -euo pipefail
+          if [[ "$DRY_RUN" == "false" ]]; then
+            node tools/feedback-issues.mjs --version "$VER" --apply | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            node tools/feedback-issues.mjs --version "$VER" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi

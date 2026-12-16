@@ -1,0 +1,52 @@
+name: AI Read-Only Issue Analysis
+
+on:
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "要进行只读分析的 Issue 编号（仅生成内部草稿，不改代码、不发公开评论）"
+        required: true
+        type: number
+
+permissions:
+  contents: read
+  issues: read
+
+concurrency:
+  group: ai-analyze-${{ inputs.issue_number }}
+  cancel-in-progress: false
+
+jobs:
+  analyze:
+    name: Read-Only Analysis Draft
+    if: vars.ENABLE_AI_ANALYSIS == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Run read-only analyzer
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          AI_API_KEY: ${{ secrets.AI_API_KEY }}
+          AI_BASE_URL: ${{ vars.AI_BASE_URL }}
+          AI_MODEL: ${{ vars.AI_MODEL }}
+          AI_MAX_TOKENS: ${{ vars.AI_MAX_TOKENS }}
+          ISSUE_NUM: ${{ inputs.issue_number }}
+        run: |
+          mkdir -p ai-out
+          node tools/ai-analyze.mjs "$ISSUE_NUM" ai-out
+          cat "ai-out/analysis-issue-${ISSUE_NUM}.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload internal analysis artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-analysis-issue-${{ inputs.issue_number }}
+          path: ai-out/
+          retention-days: 14

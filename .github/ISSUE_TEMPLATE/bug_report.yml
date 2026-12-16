@@ -1,0 +1,75 @@
+name: Bug 反馈
+description: 报告玩法异常、关卡卡死、渲染/音效问题或存档异常
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请尽量提供清晰信息以便快速复现。
+        **隐私提醒**：请勿粘贴账号凭据、个人隐私信息或敏感数据。
+  - type: input
+    id: version
+    attributes:
+      label: 当前版本号
+      description: 可在游戏内「设置」底部查看（例如 v2.5.0）
+      placeholder: "例如：v2.5.0"
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境与平台
+      description: 网页（手机/电脑浏览器型号与系统）、微信小游戏或抖音小游戏
+      placeholder: "例如：iOS 18 Safari / 网页版（GitHub Pages）"
+    validations:
+      required: true
+  - type: input
+    id: context
+    attributes:
+      label: 涉及关卡 / 雪场地图 / 角色与雪橇（可选）
+      placeholder: "例如：第 42 关 / 樱花雪谷 / 小狐狸 + 赛博霓虹"
+    validations:
+      required: false
+  - type: textarea
+    id: steps
+    attributes:
+      label: 最小复现步骤
+      description: 按顺序写出 1-3 步能稳定触发问题的操作
+      placeholder: |
+        1. 打开游戏并进入第 X 关
+        2. 拉满弹弓发射并滑至跳台
+        3. ……
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: 实际结果
+      description: 实际发生了什么现象或报错？
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 预期结果
+      description: 你认为正常应该如何表现？
+    validations:
+      required: true
+  - type: dropdown
+    id: frequency
+    attributes:
+      label: 发生频率（可选）
+      options:
+        - 每次必现
+        - 经常出现
+        - 偶发（仅出现一两次）
+    validations:
+      required: false
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 补充截图或控制台错误（可选，请先脱敏）
+      description: 粘贴脱敏后的浏览器控制台报错、截图或录屏说明（非必填）
+    validations:
+      required: false

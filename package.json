@@ -10,10 +10,13 @@
     "build:weixin": "node tools/build-minigame.mjs weixin",
     "build:douyin": "node tools/build-minigame.mjs douyin",
     "check": "node tools/build-minigame.mjs --check && node tools/check-offline.mjs",
+    "check:docs": "node tools/check-docs.mjs",
     "check:offline": "node tools/check-offline.mjs",
     "check:levels": "node tools/check-levels.mjs",
     "check:terrain": "node tools/check-terrain.mjs",
-    "check:progression": "node tools/check-progression.mjs"
+    "check:progression": "node tools/check-progression.mjs",
+    "release:notes": "node tools/release-notes.mjs",
+    "labels:sync": "node tools/sync-labels.mjs"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

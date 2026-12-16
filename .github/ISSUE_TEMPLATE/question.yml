@@ -1,0 +1,30 @@
+name: 使用咨询
+description: 关于玩法操作、小游戏打包、本地运行或部署的问题
+title: "[咨询] "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        提问前可先查看 README.md 与 CONTRIBUTING.md。请勿在问题中包含私人凭据或敏感信息。
+  - type: textarea
+    id: goal
+    attributes:
+      label: 你想完成的任务或疑问
+      description: 清楚说明想了解什么或想达到的目标
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: 已经尝试过的方法
+      description: 例如查看过的文档、运行过的命令及输出
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境（可选）
+      placeholder: "例如：Windows 11 / Node 22 / 微信开发者工具"
+    validations:
+      required: false

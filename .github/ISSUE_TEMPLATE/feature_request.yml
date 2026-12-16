@@ -1,0 +1,37 @@
+name: 功能建议
+description: 提出新玩法、新地图、新角色/雪橇、手感优化或体验改进建议
+title: "[建议] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提出改进建议！说明具体使用场景和期望效果，有助于我们评估实现方案。
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景
+      description: 你在什么关卡、设备或玩法环节中产生这个想法？
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 遇到的困难或不足
+      description: 当前体验中有什么让你觉得不顺手或缺少的地方？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望结果
+      description: 希望改动后达到什么样的表现或效果？
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 参考草图、替代方案或影响范围（可选）
+      description: 如有参考图或其它实现思路欢迎补充
+    validations:
+      required: false

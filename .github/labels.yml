@@ -1,0 +1,40 @@
+# 仓库标准标签清单（配合 tools/sync-labels.mjs 与 Sync Labels 工作流一键同步）
+# 类型标签与状态标签严格分离；机器人不得擅自添加维护者授权标签。
+
+- name: bug
+  color: d73a4a
+  description: 缺陷或异常行为反馈
+- name: enhancement
+  color: a2eeef
+  description: 新功能、玩法或体验改进建议
+- name: question
+  color: d876e3
+  description: 使用、部署或开发咨询
+
+# 单一主状态流转标签（同一 Issue 同时仅保留一个）
+- name: status:needs-info
+  color: fbca04
+  description: 缺少复现或评估所需关键信息，等待反馈者补充
+- name: status:triage
+  color: 0e8a16
+  description: 信息基本齐全，等待维护者评估优先级
+- name: status:confirmed
+  color: 1d76db
+  description: 维护者已确认纳入处理
+- name: status:in-progress
+  color: 5319e7
+  description: 已有分支或 PR 正在处理中
+- name: status:pending-release
+  color: 006b75
+  description: 修复已合入主分支，等待正式发布与线上验证
+- name: status:released
+  color: 0e8a16
+  description: 已在正式版本交付验证并完成回访
+
+# AI 辅助标记（仅由维护者或受控工作流管理）
+- name: ai:analyzed
+  color: c5def5
+  description: 已生成只读 AI 内部分析草稿（仅供维护者参考）
+- name: ai:approved
+  color: b60205
+  description: 维护者明确授权允许在限定范围内执行 AI 隔离修复

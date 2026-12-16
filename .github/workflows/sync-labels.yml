@@ -1,0 +1,39 @@
+name: Sync Labels
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "仅预览不修改仓库标签"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  sync:
+    name: Sync Standard Labels
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Sync .github/labels.yml
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [[ "$DRY_RUN" == "true" ]]; then
+            node tools/sync-labels.mjs --dry-run
+          else
+            node tools/sync-labels.mjs
+          fi
