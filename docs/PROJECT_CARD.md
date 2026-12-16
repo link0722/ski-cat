@@ -28,7 +28,7 @@
 | 04 | ✅ 已完成 | `.github/ISSUE_TEMPLATE/*.yml`, `.github/labels.yml`, `tools/sync-labels.mjs` | 3 套结构化表单 + `config.yml` + 11 个标准标签定义 | 推送后手动执行一次 `Sync Labels` 工作流同步标签 |
 | 05 | ✅ 已完成 | `.github/workflows/ci.yml` | 覆盖 `check`、`check:docs`、`check:terrain`、`check:progression`、`check-levels 1 1000`、`build` | 首次在 GitHub Actions 跑绿后设为分支保护必需检查 |
 | 06 | ✅ 已完成 | `CHANGELOG.md`, `docs/release-manifest.json`, `tools/release-notes.mjs` | 本地 `node tools/release-notes.mjs 2.5.0` 提取验证通过 | 每次发版前维护 `Unreleased` 与 `release-manifest.json` |
-| 07 | ⏳ 待演练 | 人工端到端演练 | 推送配置后用一个小 Issue 走完 `Issue → PR → CI → 发布 → 回访` | 首次发版时补录真实 PR / Run 链接 |
+| 07 | ✅ 进行中 | Issue #1 → PR #2 (`c6f0aac`) → `v2.5.1` | 已完成 PR 合并、短按跳/长按空翻回归用例与实机验收，待触发 `Release & Verify` 完成线上验证与回访 | 跑完 `v2.5.1` 发布后记录 Run 编号 |
 | 08 | ✅ 已完成 | `.github/workflows/issue-triage.yml` | 纯规则分流、`<!-- intake:v1 -->` 幂等更新、受 `ENABLE_AUTO_TRIAGE` 控制 | 推送后建一条测试 Issue 验收 |
 | 09 | ✅ 已完成 | `tools/check-docs.mjs` + `ci.yml` `docs-check` | 检查相对链接、图片存在性、多文件版本号同步与清单格式 | 已在本地验证退出码 `0` |
 | 10 | ✅ 已完成 | `.github/workflows/release.yml` | 串行 `validate → test-and-package → publish → verify-live → feedback`，默认 `draft` | 首次使用 `mode=draft` 演练 |

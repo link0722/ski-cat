@@ -3,7 +3,7 @@
 > 零外部素材、纯代码生成的 3D 滑雪小游戏：1000 关平铺雪道、10 套雪场地图、15 位可玩角色、12 款雪橇与真实被动技能，一套代码同时运行于网页、微信小游戏与抖音小游戏。
 
 [![CI](https://github.com/link0722/ski-cat/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/link0722/ski-cat/actions/workflows/ci.yml)
-![Version](https://img.shields.io/badge/version-2.5.0-blue)
+![Version](https://img.shields.io/badge/version-2.5.1-blue)
 ![Platforms](https://img.shields.io/badge/platforms-Web%20%7C%20WeChat%20%7C%20Douyin-26a69a)
 
 [English](README.en.md) · [**立即在线试玩（GitHub Pages）**](https://link0722.github.io/ski-cat/) · [更新日志](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [反馈问题](https://github.com/link0722/ski-cat/issues/new/choose)
@@ -12,7 +12,7 @@
 
 ### 在线直接玩（推荐）
 
-打开 [https://link0722.github.io/ski-cat/](https://link0722.github.io/ski-cat/) 即可在手机或电脑浏览器中开滑；手机端可“添加到主屏幕”离线游玩（当前版本可在游戏内 `设置` 底部核对，最新版本为 `v2.5.0`）。
+打开 [https://link0722.github.io/ski-cat/](https://link0722.github.io/ski-cat/) 即可在手机或电脑浏览器中开滑；手机端可“添加到主屏幕”离线游玩（当前版本可在游戏内 `设置` 底部核对，最新版本为 `v2.5.1`）。
 
 ### 本地运行网页版
 
