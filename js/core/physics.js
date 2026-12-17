@@ -1,51 +1,49 @@
 // =============================================================
-// physics.js —— 滑行物理（纯逻辑，不依赖 Three.js，120Hz 零 GC 热点）
-// 所有计算都在“赛道坐标”(s 沿赛道, d 横向, h 离地高度) 中进行，
-// 结合弯道曲率离心力、刻雪/侧滑力学、主动起跳、空中特技、旗门与心流连击。
+// physics.js —— 滑行物理（纯逻辑，不依赖 Three.js，120Hz 固定步长，热点零分配）
+// 所有计算都在“赛道坐标”(s 沿赛道, d 横向, h 离地高度) 中进行。
+//
+// 玩家只做一件事：转向。速度全部交给物理：
+//   地面   a = g·sinθ − μ·g·cosθ − k·v² − 压弯刮雪损失       θ = 顺运动方向的坡角（下坡为正）
+//   空中   抛体：沿程速度只吃空气阻力，竖直方向是 g·(1 − 滑翔系数)
+//   起跳   沿坡速度按切线分解成 (沿程, 竖直)，动能不变
+//   落地   速度矢量投影到坡面切线：落在下坡上保得住速度，砸在平地上损失更多
+//   结果   初速 → 动能 → 能爬多高的反坡，天然绑定；冲不上去就在坡上停下，本局结束
 // =============================================================
 import { PHYS, ITEM_FX } from './config.js';
+import { CHUNK_LEN, sliceRange } from './levels.js';
+
+/** 身后仍参与判定的范围（米）：被撞飞的障碍还要播一会儿动画 */
+const WINDOW_BACK = 22;
+/** 身前预载的范围（米）：磁铁、跳台提前量的上限 */
+const WINDOW_FRONT = 24;
+
+/** 二分取出 [lo, hi) 里程内的实体（生成器里的数组已按里程排好序） */
+const inRange = (list, lo, hi, key) => (list.length ? sliceRange(list, lo, hi, key) : []);
 
 /**
  * 创建一局滑行的状态
  * @param {import('./trackdata.js').TrackData} track 赛道数据
- * @param {object} level 关卡数据
  * @param {object} stats 升级换算后的手感参数（config.getStats）
  * @param {{shield?:boolean}} gear 本局携带的被动道具
  */
-export function createRun(track, level, stats, gear = {}) {
-  const coins = level.coins.map((c) => ({ ...c, taken: false, pulled: false }));
-  coins.sort((a, b) => a.s - b.s);
-  const fish = level.fish.map((c) => ({ ...c, taken: false, pulled: false }));
-  const obstacles = level.obstacles.map((o) => ({ ...o, knocked: false, nearMissed: false, cd: o.d }));
-  obstacles.sort((a, b) => a.s - b.s);
-  const gates = (level.gates || []).map((g) => ({ ...g, passed: false }));
-  gates.sort((a, b) => a.s - b.s);
-  const zones = (level.zones || []).slice().sort((a, b) => a.s0 - b.s0);
-
-  return {
+export function createRun(track, stats, gear = {}) {
+  const run = {
     track,
-    level,
     stats,
     t: 0, // 本局已进行的时间
     s: 0, // 沿赛道位置
     d: 0, // 横向位置
     h: 0, // 离地高度
     vy: 0, // 竖直速度
-    v: 0, // 滑行速度（标量）
-    a: 0, // 猫的朝向（相对赛道方向，右为正）
+    v: 0, // 滑行速度（贴地时沿坡面，腾空后沿程）
+    a: 0, // 滑盆的朝向（相对赛道方向，右为正）
     m: 0, // 实际运动方向（冰面上会滞后于朝向，产生打滑）
     slip: 0, // 侧滑角 |a - m|
-    tuck: 0, // 抱团俯冲强度 0~1
-    brake: 0, // 急刹刻雪强度 0~1
     airborne: false, // 是否在空中
-    surfaceId: null, // null 为基础雪面，其他值为当前桥面或屋顶的编号
-    airTime: 0,
-    coyoteT: 0, // 离地宽容起跳时间
-    jumpBufT: 0, // 落地前起跳输入缓冲
-    trickSpin: 0, // 空中特技累计横向旋转弧度
-    flipSpin: 0, // 空中空翻累计俯仰旋转弧度（长按跳跃键触发）
-    airTricks: 0, // 本次腾空完成的完整特技/空翻次数
-    trickCount: 0, // 本局累计空中特技次数
+    airTime: 0, // 本次腾空时长
+    airTotal: 0, // 本局累计腾空时长（结算奖励）
+    longestAir: 0, // 单次最长的腾空时长
+    combos: 0, // 腾空次数
     gateCount: 0, // 本局累计穿过旗门次数
     perfectCount: 0, // 完美落地次数
     perfectLaunch: false, // 是否触发完美弹射
@@ -54,40 +52,71 @@ export function createRun(track, level, stats, gear = {}) {
     comboT: 0, // 连击维持倒计时
     feverCharge: 0, // 心流能量
     feverT: 0, // 心流极速剩余时间
-    avalancheS: level.avalanche?.start ?? -Infinity,
-    springsUsed: new Set(),
-    falling: false, // 是否正在坠落（掉下悬崖/冰谷）
-    fallT: 0,
     stumble: 0, // 踉跄剩余时间（期间无敌）
     shield: !!gear.shield, // 护盾是否生效
     rocketT: 0, // 火箭剩余时间
     magnetT: 0, // 磁铁剩余时间
-    finished: false, // 是否已冲过终点
-    finishT: 0,
-    stopT: 0, // 低速持续时间
     ended: false, // 本局是否结束
-    endReason: '', // 'finish' | 'stop' | 'fall' | 'avalanche'
-    maxS: 0, // 最远距离
+    endReason: '', // 'stop'
+    stopT: 0, // 低速持续时间
+    maxS: 0, // 最远距离（沿赛道计，含起点）
     coinCount: 0, // 吃到的金币数
     fishCount: 0, // 吃到的鱼干数
+    topSpeed: 0, // 本局最高速度
+    acc: 0, // 最近一步的沿程加速度（停住判定用）
     wind: 0, // 当前所受侧风
     surface: 'snow', // 当前地面：snow / ice / deep
-    // 每局可变的物体状态（按 s 排序，配合游标 O(1) 扫描）
-    coins,
-    fish,
-    obstacles,
-    gates,
-    _zones: zones,
-    boostsUsed: new Set(),
-    rampsUsed: new Set(),
+    // 身边窗口内的实体：直接引用生成器里的对象（和渲染、重开时的清标记共用同一份状态）
+    coins: [],
+    fish: [],
+    obstacles: [],
+    gates: [],
+    boosts: [],
+    ramps: [],
+    springs: [],
+    markers: [],
+    _zones: [],
+    _c0: -1,
+    _c1: -1,
     // 滑动游标与复用缓存，彻底消除 120Hz 步进分配
     _coinCur: 0,
     _obsCur: 0,
     _gateCur: 0,
+    _boostCur: 0,
     _zoneCur: 0,
     _zoneRes: { ice: false, deep: false, wind: 0 },
     _prev: { s: 0, d: 0, h: 0 },
   };
+  refreshWindow(run);
+  return run;
+}
+
+/**
+ * 重新装载身边窗口内的实体。窗口跨到新的分块时才调用：单点元素按所在分块取，
+ * 区域带可能从上一个分块延伸过来，多往前取一个分块再按重叠筛一遍。
+ */
+function refreshWindow(run) {
+  const m = run.track.mountain;
+  const c0 = Math.floor((run.s - WINDOW_BACK) / CHUNK_LEN);
+  const c1 = Math.floor((run.s + WINDOW_FRONT) / CHUNK_LEN);
+  const lo = c0 * CHUNK_LEN;
+  const hi = (c1 + 1) * CHUNK_LEN;
+  run._c0 = c0;
+  run._c1 = c1;
+  run.coins = inRange(m.coins, lo, hi);
+  run.fish = inRange(m.fish, lo, hi);
+  run.obstacles = inRange(m.obstacles, lo, hi);
+  run.gates = inRange(m.gates, lo, hi);
+  run.boosts = inRange(m.boosts, lo, hi);
+  run.ramps = inRange(m.ramps, lo, hi);
+  run.springs = inRange(m.springs, lo, hi);
+  run.markers = inRange(m.markers, lo, hi);
+  run._zones = inRange(m.zones, (c0 - 1) * CHUNK_LEN, hi, 's0').filter((z) => z.s1 > lo);
+  run._coinCur = 0;
+  run._obsCur = 0;
+  run._gateCur = 0;
+  run._boostCur = 0;
+  run._zoneCur = 0;
 }
 
 /**
@@ -95,8 +124,8 @@ export function createRun(track, level, stats, gear = {}) {
  * @param {object} run 本局状态
  * @param {number} power 力度 0~1
  * @param {number} aim 发射偏角（弧度，右为正）
- * @param {number} s 发射时猫所在的 s
- * @param {number} d 发射时猫所在的 d
+ * @param {number} s 发射时所在的 s
+ * @param {number} d 发射时所在的 d
  */
 export function launch(run, power, aim, s, d) {
   run.s = s;
@@ -106,7 +135,6 @@ export function launch(run, power, aim, s, d) {
   run.v = run.stats.launchMax * power * (sweet ? PHYS.perfectLaunchBoost : 1);
   run.a = aim;
   run.m = aim;
-  run.coyoteT = PHYS.coyoteTime;
 }
 
 /**
@@ -115,19 +143,12 @@ export function launch(run, power, aim, s, d) {
  * @param {number} t 时间
  */
 export function obstacleD(o, t) {
-  if (o.amp) return o.d + Math.sin(t * o.speed + o.phase) * o.amp; // 雪人：正弦摆动
-  if (o.roll) {
-    // 雪球：从一侧滚到另一侧，然后从起点重新滚出
-    const span = o.span * 2;
-    const p = ((o.phase * span + t * Math.abs(o.roll)) % span) - o.span;
-    return o.roll > 0 ? p : -p;
-  }
+  if (o.amp) return o.d + Math.sin(t * o.speed + o.phase) * o.amp; // 雪人/雪球：正弦摆动
   return o.d;
 }
 
 /** 叠加连击并推动心流能量槽（Fever） */
 function addCombo(run, pts, ev) {
-  if (run.finished || run.falling) return;
   const st = run.stats;
   run.combo += pts;
   if (run.combo > run.maxCombo) run.maxCombo = run.combo;
@@ -166,147 +187,79 @@ function zonesAt(run, s, d) {
   return res;
 }
 
-/** 离地后 v 表示水平速度，初始竖直分量来自坡面切线或弹跳装置。 */
+/** 离地：v 从“沿坡”换成“沿程”，竖直分量来自坡面切线或弹跳装置，动能守恒。 */
 function takeOff(run, slope, events, impulse = 0, kind = '') {
   const grade = slope * Math.cos(run.m);
   run.v /= Math.hypot(1, grade);
   run.vy = impulse || -grade * run.v;
-  run.surfaceId = null;
   run.airTime = 0;
   run.airborne = true;
-  run.coyoteT = 0;
-  run.trickSpin = 0;
-  run.flipSpin = 0;
-  run.airTricks = 0;
+  run.combos++;
   events.push({ type: kind || (impulse ? 'jump' : 'hop') });
 }
 
-/** 落地时按相对坡面法向的冲击判定，支持完美落地与特技落地爆发加速。 */
-function land(run, contact, events) {
-  const slope = run.track.surfaceSlopeAt(run.s, run.d, contact.id) * Math.cos(run.m);
+/** 落地时按相对坡面法向的冲击判定；顺着坡面落下来算完美落地，给一小口爆发加速。 */
+function land(run, ground, events) {
+  const slope = run.track.surfaceSlopeAt(run.s, run.d) * Math.cos(run.m);
   const normal = Math.hypot(1, slope);
   const impact = Math.abs(run.vy + slope * run.v) / normal;
   const sideways = Math.abs(run.a - run.m) > 0.38;
-  const spinErr = Math.abs(Math.sin(run.trickSpin * 0.5));
-  const flipErr = Math.abs(Math.sin(run.flipSpin * 0.5));
-  const badSpin = Math.abs(run.trickSpin) > 0.85 && spinErr > 0.45;
-  const badFlip = Math.abs(run.flipSpin) > 0.85 && flipErr > 0.48;
-  const badTrick = badSpin || badFlip;
-  const trickOk = run.airTricks > 0 && !badTrick;
-  const perfect = !sideways && !badTrick && impact < 7.8 && run.airTime > 0.32 && !run.finished;
-  if (perfect) {
-    run.perfectCount++;
-    addCombo(run, 1, events);
-  }
-  // 只保留沿坡面的动量，横着落地会短暂打滑，完美落地与空中特技给予爆发加速。
+  const perfect = !sideways && impact < 7.8 && run.airTime > 0.32;
+  if (perfect) run.perfectCount++;
+  // 只保留沿坡面的动量（速度矢量点乘坡面切线）；横着落地会短暂打滑并损失一点速度
   const tangent = Math.max(run.v * 0.72, (run.v - slope * run.vy) / normal);
-  let nextV = tangent * (sideways || badTrick ? 0.9 : impact > 15 ? 0.94 : 1);
+  let nextV = tangent * (sideways ? 0.9 : impact > 15 ? 0.94 : 1);
   if (perfect) nextV += PHYS.perfectBoost * (run.stats.perfMul || 1);
-  if (trickOk) nextV += PHYS.trickBoost * (run.stats.trickMul || 1) * Math.min(2, run.airTricks);
   run.v = nextV;
-  if (sideways || badTrick) {
+  if (sideways) {
     run.stumble = Math.max(run.stumble, 0.24);
     run.combo = 0;
   }
-  run.h = contact.h;
-  run.surfaceId = contact.id;
+  run.h = ground;
   run.airborne = false;
   run.vy = 0;
-  run.coyoteT = PHYS.coyoteTime;
-  const tricks = trickOk ? run.airTricks : 0;
-  const hadFlip = run.flipSpin > 0.85;
-  run.trickSpin = 0;
-  run.flipSpin = 0;
-  run.airTricks = 0;
-  events.push({ type: 'land', v: impact, perfect, tricks, badTrick, flipped: trickOk && hadFlip });
+  events.push({ type: 'land', v: impact, perfect, time: run.airTime });
 }
 
-/** 雪屋侧墙和引坡不能从侧面穿入；桥下净空足够则不拦截。 */
-function blockWall(run, previous, deck, events) {
-  const side = previous.d < deck.d ? -1 : 1;
-  run.d = deck.d + side * (deck.w * 0.5 + 0.02);
-  if (run.m * side < 0) run.m *= -0.18;
-  if (run.stumble > 0) return;
-  run.stumble = 0.32;
-  run.v *= 0.83;
-  run.combo = 0;
-  events.push({ type: 'hit' });
-}
-
-/** 统一处理地面、引坡、跳台斜坡、上层承接面及头顶碰撞，离开屋檐时保持原有高度。 */
+/**
+ * 竖直方向：贴地时跟着雪面/跳台/碗壁走，腾空时做抛体运动。
+ * 坡顶弯离速度大于重力时自然腾空；弹跳垫直接给一份竖直速度。
+ */
 function advanceHeight(run, previous, slope, dt, events) {
   const track = run.track;
-  const drop = track.heightAt(previous.s) - track.heightAt(run.s);
-  const deck = track.deckAt(run.s, run.d);
+  const drop = track.heightAt(previous.s) - track.heightAt(run.s); // 路面基准在这两帧里下降了多少
   if (run.airborne) {
+    const g = PHYS.G * (1 - (run.stats.glide || 0));
     run.airTime += dt;
-    run.h += drop + run.vy * dt - PHYS.G * dt * dt * 0.5;
-    run.vy -= PHYS.G * dt;
-    const landing = track.landingAt(previous, run);
-    if (landing) return land(run, landing, events);
-    if (deck && previous.h < track.deckHeight(deck, previous.s, previous.d)) {
-      const ceiling = track.ceilingAt(run.s, run.d, previous.h);
-      if (track.solidAt(deck, run.s)) {
-        blockWall(run, previous, deck, events);
-        const ground = track.landingAt(previous, run);
-        if (ground) land(run, ground, events);
-      } else if (run.h + 1.5 > ceiling) {
-        run.h = ceiling - 1.5;
-        run.vy = Math.min(0, run.vy);
-      }
-    }
-    if (run.h < -0.1 && track.isGap(run.s)) startFall(run, events);
+    run.airTotal += dt;
+    run.h += drop + run.vy * dt - g * dt * dt * 0.5;
+    run.vy -= g * dt;
+    const contact = track.landingAt(previous, run);
+    if (contact) land(run, contact.h, events);
     return;
   }
+  const rampH = track.rampHeightAt(run.s, run.d);
+  run.h = track.bankAt(run.s, run.d) + rampH;
 
-  // 紧贴雪面的栈桥可以从两端直接滑入；横向离开它时下方可能是真正的冰谷。
-  if (deck && deck.h < 0.12) run.surfaceId = deck.id;
-  if (run.surfaceId != null && deck?.id !== run.surfaceId) {
-    if (run.h < 0.12 && !track.isGap(run.s)) {
-      run.surfaceId = null;
-      run.h = 0;
-      return;
-    }
-    run.h += drop;
-    return takeOff(run, slope, events);
-  }
-  if (deck && run.surfaceId == null && track.solidAt(deck, run.s)) {
-    // 只有沿着雪坡接近才能踏上高层；从侧墙贴进来不能瞬移上屋顶。
-    if (track.deckHeight(deck, run.s, run.d) <= run.h + 0.32) run.surfaceId = deck.id;
-    else blockWall(run, previous, deck, events);
-  }
-  const baseH = track.surfaceHeight(run.s, run.d, run.surfaceId);
-  const rampH = run.surfaceId == null ? track.rampHeightAt(run.s, run.d) : 0;
-  run.h = baseH + rampH;
-  if (run.surfaceId != null) return;
-  if (track.isGap(run.s)) return startFall(run, events);
-
-  // 弹跳装置（温泉泉眼 / 弹跳蘑菇）
-  const springs = run.level.springs;
-  if (springs && springs.length) {
-    for (let i = 0; i < springs.length; i++) {
-      const spring = springs[i];
-      if (previous.s < spring.s && run.s >= spring.s && Math.abs(run.d - spring.d) <= spring.w * 0.5 && !run.springsUsed.has(spring)) {
-        run.springsUsed.add(spring);
-        addCombo(run, 1, events);
-        return takeOff(run, slope, events, spring.vy, 'jump');
-      }
+  // 弹跳垫（温泉泉眼 / 弹跳蘑菇）
+  const springs = run.springs;
+  for (let i = 0; i < springs.length; i++) {
+    const spring = springs[i];
+      if (spring.used) continue;
+      if (previous.s < spring.s && run.s >= spring.s && Math.abs(run.d - spring.d) <= spring.w * 0.5) {
+      spring.used = true;
+      addCombo(run, 1, events);
+      return takeOff(run, slope, events, spring.vy, 'jump');
     }
   }
 
-  // 主动起跳（Ollie，带提前输入缓冲与角色/雪橇起跳加成）
-  if (run.jumpBufT > 0 && !run.finished && !run.falling) {
-    run.jumpBufT = 0;
-    return takeOff(run, slope, events, PHYS.ollieVy * (run.stats.jumpMul || 1), 'ollie');
-  }
-
-  // 地面弯离速度大于重力时自然腾空。用即时切线，避免在陡坡上凭空增加动能。
+  // 冲过坡顶：地面弯离速度大于重力时腾空。用即时切线，避免在陡坡上凭空增加动能。
   const forward = run.v * Math.cos(run.m) / Math.hypot(1, slope);
   if (rampH === 0 && track.canHop(run.s) && forward > PHYS.crestMinV && forward * forward * track.curvAt(run.s) > PHYS.crestK * PHYS.G) {
     const tangent = track.slopeAt(run.s);
     const next = run.s + forward * dt;
     // 分段插值中的局部斜率与两米平均曲率可能不同，确认下一步切线真的会离开雪面。
-    if (track.heightAt(run.s) - tangent * forward * dt - PHYS.G * dt * dt * 0.5 > track.heightAt(next)) {
+    if (track.heightAt(run.s) - tangent * forward * dt - PHYS.G * (1 - (run.stats.glide || 0)) * dt * dt * 0.5 > track.heightAt(next)) {
       takeOff(run, tangent, events);
     }
   }
@@ -315,7 +268,7 @@ function advanceHeight(run, previous, slope, dt, events) {
 /**
  * 推进一步物理（120Hz 固定步长调用，零对象分配）
  * @param {object} run 本局状态
- * @param {{steer?:number, tuck?:number, brake?:number, jump?:boolean, trick?:number}} input
+ * @param {{steer?:number}} input 只有一项：steer 横向转向 -1~1
  * @param {number} dt 时间步长
  * @param {Array<object>} ev 事件输出数组（用于播放音效/特效）
  */
@@ -325,27 +278,14 @@ export function stepRun(run, input, dt, ev) {
   const tr = run.track;
   const G = PHYS.G;
   run.t += dt;
-  if (run.level.avalanche && !run.finished && !run.falling) {
-    run.avalancheS += run.level.avalanche.speed * dt;
-    if (run.avalancheS >= run.s) {
-      ev.push({ type: 'avalanche' });
-      end(run, 'avalanche', ev);
-      return;
-    }
-  }
 
-  // ---------- 坠落中：只做下落动画，然后结束 ----------
-  if (run.falling) {
-    run.fallT += dt;
-    run.vy -= G * dt * 1.4;
-    run.h += run.vy * dt;
-    run.s += run.v * Math.cos(run.m) * dt * 0.6;
-    run.d += run.v * Math.sin(run.m) * dt * 0.6;
-    if (run.fallT > 1.3) end(run, 'fall', ev);
-    return;
-  }
+  // 身边的实体窗口：跨分块才重新装载
+  if (Math.floor((run.s - WINDOW_BACK) / CHUNK_LEN) !== run._c0 || Math.floor((run.s + WINDOW_FRONT) / CHUNK_LEN) !== run._c1) {
+    tr.ensure(run.s + WINDOW_FRONT + 2);
+    refreshWindow(run);
+  } else if (tr.length < run.s + 3) tr.ensure(run.s);
 
-  // ---------- 计时器与起跳缓冲 ----------
+  // ---------- 计时器 ----------
   if (run.stumble > 0) run.stumble = Math.max(0, run.stumble - dt);
   if (run.rocketT > 0) run.rocketT = Math.max(0, run.rocketT - dt);
   if (run.magnetT > 0) run.magnetT = Math.max(0, run.magnetT - dt);
@@ -357,110 +297,40 @@ export function stepRun(run, input, dt, ev) {
       run.combo = 0;
     }
   }
-  if (input.jump) run.jumpBufT = PHYS.jumpBuffer;
-  else if (run.jumpBufT > 0) run.jumpBufT = Math.max(0, run.jumpBufT - dt);
-
-  if (!run.airborne) run.coyoteT = PHYS.coyoteTime;
-  else if (run.coyoteT > 0) {
-    run.coyoteT = Math.max(0, run.coyoteT - dt);
-    // 离地极短时间内允许补跳（Coyote Time）
-    if (run.jumpBufT > 0 && !run.finished && run.vy < 1.5) {
-      run.jumpBufT = 0;
-      run.coyoteT = 0;
-      run.vy = Math.max(run.vy, PHYS.ollieVy * (st.jumpMul || 1));
-      ev.push({ type: 'ollie' });
-    }
-  }
 
   // ---------- 区域与地面 ----------
   const zn = zonesAt(run, run.s, run.d);
-  const onIce = zn.ice && !run.airborne && run.surfaceId == null;
-  const inDeep = zn.deep && !run.airborne && run.surfaceId == null;
+  const onIce = zn.ice && !run.airborne;
+  const inDeep = zn.deep && !run.airborne;
   run.surface = onIce ? 'ice' : inDeep ? 'deep' : 'snow';
   run.wind = zn.wind;
 
-  // ---------- 姿态输入：抱团俯冲 / 急刹刻雪 ----------
-  const rawTuck = run.finished || run.stumble > 0 || run.airborne ? 0 : Math.max(0, Math.min(1, input.tuck || 0));
-  const rawBrake = run.finished || run.stumble > 0 || run.airborne ? 0 : Math.max(0, Math.min(1, input.brake || 0));
-  const stanceK = Math.min(1, dt * 12);
-  run.tuck += (rawTuck - run.tuck) * stanceK;
-  run.brake += (rawBrake - run.brake) * stanceK;
-
-  // ---------- 转向与空中特技 ----------
+  // ---------- 转向 ----------
   let steer = Math.max(-1, Math.min(1, input.steer || 0));
-  if (run.finished) steer = -run.d * 0.15; // 过终点后自动回正
   if (run.stumble > 0) steer *= 0.2; // 踉跄时几乎不能控制
-
-  // 空中特技：长按跳跃触发后空翻（flip），或大幅推杆触发 360° 旋体（trick）
-  if (run.airborne && !run.finished && run.stumble <= 0) {
-    if (input.flip) {
-      const prevFlips = Math.floor(run.flipSpin / 5.75);
-      run.flipSpin += PHYS.flipSpinRate * dt;
-      const nextFlips = Math.floor(run.flipSpin / 5.75);
-      if (nextFlips > prevFlips) {
-        run.airTricks++;
-        run.trickCount++;
-        addCombo(run, 1, ev);
-        ev.push({ type: 'flip', count: nextFlips });
-      }
-    } else if (Math.abs(run.flipSpin) > 0.01) {
-      // 松手时平滑对齐最近的整圈，落地顺手不卡顿
-      const targetFlip = Math.round(run.flipSpin / (Math.PI * 2)) * Math.PI * 2;
-      run.flipSpin += (targetFlip - run.flipSpin) * Math.min(1, dt * 11);
-    }
-
-    const explicitTrick = input.trick || 0;
-    const autoTrick = !input.flip && run.h > 1.3 && run.airTime > 0.1 && Math.abs(steer) > 0.55 ? Math.sign(steer) : 0;
-    const spinInput = explicitTrick || autoTrick;
-    if (spinInput) {
-      const prevTurns = Math.floor(Math.abs(run.trickSpin) / 5.75);
-      run.trickSpin += spinInput * PHYS.trickSpinRate * dt;
-      const nextTurns = Math.floor(Math.abs(run.trickSpin) / 5.75);
-      if (nextTurns > prevTurns) {
-        run.airTricks++;
-        run.trickCount++;
-        addCombo(run, 1, ev);
-        ev.push({ type: 'trick', count: run.airTricks });
-      }
-    } else if (Math.abs(run.trickSpin) > 0.01) {
-      // 松手时自动向最近的整圈对齐，提升落地爽感
-      const targetSpin = Math.round(run.trickSpin / (Math.PI * 2)) * Math.PI * 2;
-      run.trickSpin += (targetSpin - run.trickSpin) * Math.min(1, dt * 10);
-    }
-  }
-
   let turnRate = st.turnRate;
-  let maxAngle = st.maxAngle;
-  if (run.tuck > 0.05) {
-    const ts = 1 - run.tuck * (1 - PHYS.tuckTurnScale);
-    maxAngle *= ts;
-    turnRate *= 0.85 + 0.15 * ts;
-  }
   if (onIce) turnRate *= PHYS.iceTurnScale;
   if (run.airborne) turnRate *= PHYS.airSteer;
-  const target = steer * maxAngle;
-  const da = target - run.a;
+  const da = steer * st.maxAngle - run.a;
   run.a += Math.sign(da) * Math.min(Math.abs(da), turnRate * dt);
   // 运动方向追随朝向（抓地力越小，滞后越明显 = 打滑）
-  const grip = run.airborne ? st.grip * 0.055 : onIce ? st.iceGrip : st.grip * (1 - run.brake * 0.35);
+  const grip = run.airborne ? st.grip * 0.055 : onIce ? st.iceGrip : st.grip;
   run.m += (run.a - run.m) * Math.min(1, grip * dt);
   const slip = Math.abs(run.a - run.m);
   run.slip = slip;
 
-  // ---------- 速度与弯道离心/内倾力学 ----------
-  const slope = tr.surfaceSlopeAt(run.s, run.d, run.surfaceId);
-  // 横向爬上半管或弯道外侧坡时会受到向心回滑分力
-  const crossSlope = !run.airborne && (tr.hasBanks || tr.hasCamber) && run.surfaceId == null
-    ? tr.bankAt(run.s, run.d - 0.5) - tr.bankAt(run.s, run.d + 0.5) : 0;
+  // ---------- 速度：重力沿坡分量、雪面摩擦、空气阻力、压弯刮雪 ----------
+  const slope = tr.surfaceSlopeAt(run.s, run.d);
+  // 横向爬上半管碗壁或弯道外侧坡时会受到向心回滑分力
+  const ground = !run.airborne;
+  const crossSlope = ground && (tr.hasBanks || tr.hasCamber) ? tr.bankAt(run.s, run.d - 0.5) - tr.bankAt(run.s, run.d + 0.5) : 0;
   if (crossSlope) run.m += crossSlope * G * dt / Math.max(4, run.v);
-
-  // 柔和弯道离心力：在高速弯道给外侧离心趋势（窄桥和冰谷附近关闭，避免不公平推落）
-  if (!run.airborne && run.surfaceId == null && tr.hasCamber && run.v > 7 && !tr.isGap(run.s)) {
+  // 柔和弯道离心力：高速弯道给外侧离心趋势
+  if (ground && tr.hasCamber && run.v > 7) {
     const curvH = tr.curvHAt(run.s);
     if (Math.abs(curvH) > 0.002) {
       const cent = Math.max(-PHYS.centrifugalMax, Math.min(PHYS.centrifugalMax, curvH * run.v * run.v * PHYS.centrifugalK));
-      const diffScale = 0.35 + 0.65 * (run.level.diff ?? 1);
-      run.m -= (cent * diffScale * dt) / Math.max(8, run.v);
+      run.m -= (cent * dt) / Math.max(8, run.v);
     }
   }
 
@@ -468,32 +338,28 @@ export function stepRun(run, input, dt, ev) {
   const scale = run.airborne ? 1 : 1 / Math.hypot(1, grade);
   let acc;
   if (run.airborne) {
-    acc = -st.dragK * run.v * run.v; // 空中只有空气阻力
+    acc = -st.dragK * (st.airDragMul || 1) * run.v * run.v; // 空中只有空气阻力
   } else {
     let mu = st.mu;
     if (onIce) mu *= PHYS.iceMuScale;
     if (inDeep) mu += PHYS.deepSnowMu * (st.deepScale ?? 1);
-    if (run.brake > 0.02) mu += run.brake * PHYS.brakeMu;
-    if (run.finished) mu += PHYS.finishBrake;
+    // 心流极速：雪面零摩擦。速度仍然只由重力和空气阻力决定，不会凭空加速。
+    if (run.feverT > 0) mu = 0;
     const sa = Math.sin(run.a);
-    const dragMul = 1 - run.tuck * (1 - PHYS.tuckDragScale);
-    const diffTol = 0.24 + 0.76 * (run.level.diff ?? 1);
-    const carveLoss = PHYS.carveK * 0.55 * sa * sa * run.v * diffTol;
-    const skidLoss = PHYS.skidK * slip * slip * run.v * (1 + run.brake * PHYS.brakeCarveMul) * diffTol;
+    const carveLoss = PHYS.carveK * 0.55 * sa * sa * run.v;
+    const skidLoss = PHYS.skidK * slip * slip * run.v;
     acc =
       G * grade * scale - // 沿切线方向的重力分量
       G * mu * scale - // 雪面摩擦
-      st.dragK * dragMul * run.v * run.v - // 空气阻力（俯冲减阻）
+      st.dragK * run.v * run.v - // 空气阻力
       carveLoss -
       skidLoss;
-    if (run.tuck > 0.02 && run.v < st.vCap * 1.15) {
-      acc += run.tuck * PHYS.tuckAccel * (st.tuckMul || 1) * (slope > 0.02 ? 1 : 0.45);
-    }
   }
-  // 火箭助推与心流极速
-  if (run.rocketT > 0 && run.v < st.vCap * ITEM_FX.rocketCapScale) acc += ITEM_FX.rocketAccel;
-  if (run.feverT > 0 && run.v < st.vCap * PHYS.feverCapScale) acc += PHYS.feverAccel;
-  run.v = Math.max(0, run.v + acc * dt);
+  // 火箭助推（推进挂架使其更强）
+  if (run.rocketT > 0 && run.v < st.vCap * ITEM_FX.rocketCapScale) acc += ITEM_FX.rocketAccel * (st.boostMul || 1);
+  run.acc = acc;
+  run.v = Math.max(0, Math.min(PHYS.vLimit, run.v + acc * dt));
+  if (run.v > run.topSpeed) run.topSpeed = run.v;
 
   // ---------- 位移 ----------
   const prevS = run.s;
@@ -501,49 +367,48 @@ export function stepRun(run, input, dt, ev) {
   previous.s = prevS;
   previous.d = run.d;
   previous.h = run.h;
-  const ds = run.v * scale * Math.cos(run.m) * dt;
-  run.s += ds;
+  run.s += run.v * scale * Math.cos(run.m) * dt;
   // 侧风：速度越快受风影响越明显（低速时减弱，避免被风钉死在护栏边）
   const windK = Math.max(0.25, Math.min(1, run.v / 16));
   run.d += (run.v * scale * Math.sin(run.m) + run.wind * windK) * dt;
   if (run.s > run.maxS) run.maxS = run.s;
 
-  // ---------- 竖直方向（跳跃 / 落地 / 多层路面） ----------
+  // ---------- 竖直方向（腾空 / 落地 / 跳台） ----------
   advanceHeight(run, previous, slope, dt, ev);
-  if (run.falling) return;
 
-  // ---------- 跳台起飞（斜坡已在 advanceHeight 连续抬升，过台唇自然腾空） ----------
-  const ramps = run.level.ramps;
-  if (!run.airborne && ramps && ramps.length) {
+  // ---------- 跳台起飞（斜坡已连续抬升，过台唇自然腾空） ----------
+  if (!run.airborne) {
+    const ramps = run.ramps;
     for (let i = 0; i < ramps.length; i++) {
-      if (run.rampsUsed.has(i)) continue;
       const r = ramps[i];
+      if (r.used) continue;
       const rEnd = r.s + r.len;
       if (prevS < rEnd && run.s >= rEnd && Math.abs(run.d - r.d) <= r.w * 0.5 + 0.35) {
-        run.rampsUsed.add(i);
+        r.used = true;
         run.h = Math.max(run.h, tr.bankAt(run.s, run.d) + PHYS.rampHeight);
-        const vy = Math.min(PHYS.rampVyMax, run.v * PHYS.rampVyScale + PHYS.rampVyBase);
-        takeOff(run, slope, ev, vy, 'jump');
+        takeOff(run, slope, ev, Math.min(PHYS.rampVyMax, run.v * PHYS.rampVyScale + PHYS.rampVyBase), 'jump');
         break;
       }
     }
   }
 
   // ---------- 加速带 ----------
-  const boosts = run.level.boosts;
-  if (!run.airborne && run.surfaceId == null && boosts && boosts.length) {
+  if (!run.airborne) {
+    const boosts = run.boosts;
     for (let i = 0; i < boosts.length; i++) {
-      if (run.boostsUsed.has(i)) continue;
       const b = boosts[i];
+      if (b.used) continue;
       if (run.s > b.s && run.s < b.s + b.len && Math.abs(run.d - b.d) < b.w * 0.5 + 0.4) {
-        run.boostsUsed.add(i);
-        run.v = Math.max(run.v, Math.min(run.v + PHYS.boostAdd, st.vCap * PHYS.boostCapScale));
+        b.used = true;
+        // 加速带只补一小口：能冲多高的坡，主要还是看滑盆自己的极速（升级给的动能）
+        const add = Math.max(b.add ?? PHYS.boostAdd, run.v * PHYS.boostPct) * (st.boostMul || 1);
+        run.v = Math.max(run.v, Math.min(run.v + add, st.vCap * PHYS.boostCapScale));
         ev.push({ type: 'boost' });
       }
     }
   }
 
-  // ---------- 旗门回转（Slalom Gates，滑动游标） ----------
+  // ---------- 旗门回转（滑动游标） ----------
   const gates = run.gates;
   if (gates.length) {
     let gCur = run._gateCur;
@@ -555,27 +420,33 @@ export function stepRun(run, input, dt, ev) {
       if (!g.passed && prevS < g.s && run.s >= g.s && Math.abs(run.d - g.d) <= g.w * 0.5 + 0.45) {
         g.passed = true;
         run.gateCount++;
-        run.v = Math.min(st.vCap * 1.28, run.v + PHYS.gateBoost);
+        run.v = Math.min(Math.max(run.v, st.vCap * 1.12), run.v + PHYS.gateBoost);
         addCombo(run, 1, ev);
         ev.push({ type: 'gate', gate: g });
       }
     }
   }
 
-  // ---------- 赛道边缘 ----------
+  // ---------- 里程牌：每 100 米报一次，里程碑拱门另行结算奖励 ----------
+  const markers = run.markers;
+  for (let i = 0; i < markers.length; i++) {
+    const mk = markers[i];
+    if (!mk.hit && prevS < mk.s && run.s >= mk.s) {
+      mk.hit = true;
+      ev.push({ type: 'marker', at: mk.at ?? mk.s, big: mk.big });
+    }
+  }
+
+  // ---------- 赛道边缘：雪堆护栏，挡住并减速，朝向被推回 ----------
   const half = tr.widthAt(run.s) * 0.5;
-  if (Math.abs(run.d) > half - PHYS.catRadius && (!run.airborne || !tr.isCliffEdge(run.s))) {
-    if (tr.isCliffEdge(run.s)) {
-      // 悬崖边：超出一点点就掉下去
-      if (Math.abs(run.d) > half + 0.2) return startFall(run, ev);
-    } else {
-      // 护栏：挡住并减速，朝向被推回
-      run.d = Math.sign(run.d) * (half - PHYS.catRadius);
-      if (Math.sign(run.m) === Math.sign(run.d)) {
-        run.m *= -0.3;
-        run.a *= 0.4;
-      }
-      run.v *= Math.pow(PHYS.fenceSlow, dt); // 按时间衰减，和帧率无关
+  if (Math.abs(run.d) > half - PHYS.catRadius) {
+    run.d = Math.sign(run.d) * (half - PHYS.catRadius);
+    if (Math.sign(run.m) === Math.sign(run.d)) {
+      run.m *= -0.3;
+      run.a *= 0.4;
+    }
+    if (!run.airborne) {
+      run.v *= Math.pow(st.fenceKeep ?? PHYS.fenceSlow, dt); // 按时间衰减，和帧率无关
       ev.push({ type: 'fence' });
     }
   }
@@ -601,14 +472,14 @@ export function stepRun(run, input, dt, ev) {
       if (run.shield) {
         run.shield = false;
         ev.push({ type: 'shield', o });
-      } else if (ratio > PHYS.glanceRatio && !o.roll) {
+      } else if (ratio > PHYS.glanceRatio) {
         // 擦边蹭雪：只轻微减速并弹开，保留节奏不打断手感
         run.v *= st.glanceKeep || PHYS.glanceSlow;
         run.stumble = 0.2;
         run.d += (dd >= 0 ? 1 : -1) * 0.45;
         ev.push({ type: 'glance', o });
       } else {
-        run.v *= PHYS.hitSlow;
+        run.v *= st.hitKeep ?? PHYS.hitSlow;
         run.stumble = PHYS.stumbleTime;
         run.a *= 0.3;
         run.m *= 0.3;
@@ -626,59 +497,43 @@ export function stepRun(run, input, dt, ev) {
     }
   }
 
-  // ---------- 金币与鱼干（滑动游标） ----------
-  collectCoins(run, ev, dt);
-  collectFish(run, ev, dt);
+  // ---------- 金币与鱼干 ----------
+  collect(run, run.coins, PHYS.coinRadius, 'coin', ev, dt);
+  collect(run, run.fish, PHYS.fishRadius, 'fish', ev, dt);
 
-  // ---------- 终点 ----------
-  if (!run.finished && run.s >= run.level.finishS) {
-    run.finished = true;
-    ev.push({ type: 'finish' });
-  }
-  if (run.finished) {
-    run.finishT += dt;
-    if (run.v < 1.5 || run.finishT > 3) end(run, 'finish', ev);
-    return;
-  }
-
-  // ---------- 停下判定 ----------
-  if (run.v < PHYS.stopSpeed && !run.airborne) {
-    run.stopT += dt;
-    if (run.stopT > PHYS.stopHold) end(run, 'stop', ev);
+  // ---------- 停下判定：速度见底，而且重力接下来也带不动它（趴在反坡上，或者坡缓得抵不过摩擦） ----------
+  if (!run.airborne && run.v < PHYS.stopSpeed) {
+    if (run.acc <= 0.25) {
+      run.stopT += dt;
+      if (run.stopT > PHYS.stopHold) end(run, 'stop', ev);
+    } else run.stopT = 0;
   } else run.stopT = 0;
-
-  // 兜底：滑出赛道末端
-  if (run.s > tr.length - 4) end(run, run.finished ? 'finish' : 'stop', ev);
 }
 
-/** 拾取金币（按 s 排序的滑动游标，避免每帧扫描 400+ 金币） */
-function collectCoins(run, ev, dt) {
-  const list = run.coins;
+/**
+ * 拾取金币 / 鱼干：滑动游标只扫身边的一小段，磁铁范围内先吸过来再吃。
+ * 被吸动的元素把原位记在 src 上，重开时 resetMountain() 会放回去。
+ */
+function collect(run, list, radius, kind, ev, dt) {
   const len = list.length;
-  const R = PHYS.coinRadius;
   const catH = run.h + 0.8;
   const baseMag = run.stats.magnetAdd || 0;
   const magR = run.magnetT > 0 ? PHYS.magnetRadius + baseMag * 0.5 : run.feverT > 0 ? Math.max(4.8, baseMag) : baseMag;
   const magR2 = magR * magR;
   const maxAhead = Math.max(PHYS.magnetRadius + baseMag + 2, 10);
-  let cur = run._coinCur;
-  while (cur < len && (list[cur].taken || list[cur].s < run.s - 5)) cur++;
-  run._coinCur = cur;
-  for (let i = cur; i < len; i++) {
+  for (let i = 0; i < len; i++) {
     const c = list[i];
     if (c.taken) continue;
     const ds = c.s - run.s;
-    if (ds > maxAhead) break;
     if (ds < -4) continue;
+    if (ds > maxAhead) break; // 列表按里程排好序，后面的只会更远
     const dd = c.d - run.d;
-    const deck = run.track.deckAt(c.s, c.d) || run.track.deckAt(run.s, run.d);
-    if (deck && (catH < run.track.deckHeight(deck, run.s, run.d) - 0.4) !== (c.h < run.track.deckHeight(deck, c.s, c.d) - 0.4)) {
-      c.pulled = false;
-      continue;
-    }
     if (magR > 0 && !c.pulled) {
       const dh = c.h - catH;
-      if (ds * ds + dd * dd + dh * dh < magR2) c.pulled = true;
+      if (ds * ds + dd * dd + dh * dh < magR2) {
+        c.pulled = true;
+        c.src = { s: c.s, d: c.d, h: c.h };
+      }
     }
     if (c.pulled) {
       const k = dt * 10 > 1 ? 1 : dt * 10;
@@ -686,58 +541,18 @@ function collectCoins(run, ev, dt) {
       c.d += (run.d - c.d) * k;
       c.h += (catH - c.h) * k;
     }
-    if (Math.abs(c.s - run.s) < R && Math.abs(c.d - run.d) < R && Math.abs(c.h - catH) < 1.9) {
+    if (Math.abs(c.s - run.s) < radius && Math.abs(c.d - run.d) < radius && Math.abs(c.h - catH) < radius + 0.6) {
       c.taken = true;
-      run.coinCount += run.feverT > 0 ? 2 : 1;
-      ev.push({ type: 'coin', item: c });
+      if (kind === 'coin') {
+        run.coinCount += run.feverT > 0 ? 2 : 1;
+        ev.push({ type: 'coin', item: c });
+      } else {
+        run.fishCount++;
+        addCombo(run, 1, ev);
+        ev.push({ type: 'fish', item: c });
+      }
     }
   }
-}
-
-/** 拾取鱼干（每关仅 3 条，单独扫描） */
-function collectFish(run, ev, dt) {
-  const list = run.fish;
-  const R = PHYS.fishRadius;
-  const catH = run.h + 0.8;
-  const baseMag = run.stats.magnetAdd || 0;
-  const magR = run.magnetT > 0 ? PHYS.magnetRadius + baseMag * 0.5 : run.feverT > 0 ? Math.max(5.2, baseMag) : baseMag;
-  const magR2 = magR * magR;
-  for (let i = 0; i < list.length; i++) {
-    const c = list[i];
-    if (c.taken) continue;
-    const ds = c.s - run.s;
-    if (ds < -4 || ds > PHYS.magnetRadius + baseMag + 2) continue;
-    const dd = c.d - run.d;
-    const deck = run.track.deckAt(c.s, c.d) || run.track.deckAt(run.s, run.d);
-    if (deck && (catH < run.track.deckHeight(deck, run.s, run.d) - 0.4) !== (c.h < run.track.deckHeight(deck, c.s, c.d) - 0.4)) {
-      c.pulled = false;
-      continue;
-    }
-    if (magR > 0 && !c.pulled) {
-      const dh = c.h - catH;
-      if (ds * ds + dd * dd + dh * dh < magR2) c.pulled = true;
-    }
-    if (c.pulled) {
-      const k = dt * 10 > 1 ? 1 : dt * 10;
-      c.s += (run.s + 0.5 - c.s) * k;
-      c.d += (run.d - c.d) * k;
-      c.h += (catH - c.h) * k;
-    }
-    if (Math.abs(c.s - run.s) < R && Math.abs(c.d - run.d) < R && Math.abs(c.h - catH) < 1.9) {
-      c.taken = true;
-      run.fishCount++;
-      addCombo(run, 1, ev);
-      ev.push({ type: 'fish', item: c });
-    }
-  }
-}
-
-/** 开始坠落 */
-function startFall(run, ev) {
-  run.falling = true;
-  run.airborne = true;
-  run.vy = Math.min(run.vy, 0);
-  ev.push({ type: 'fall' });
 }
 
 /** 结束本局 */

@@ -287,92 +287,153 @@ const GLOVES = 0x6d4c41;
 const ROPE = 0xc8a26a;
 const DEFAULT_OUTFIT = { jacket: 0xff8a65, pants: 0x456580, trim: 0xf5e8dc };
 
-/** 雪橇的几个尺寸（所有角色共用）；game.js 摆提绳时要用到提绳环的位置 */
+/** 滑盆的几个尺寸（所有角色共用）；game.js 摆提绳时要用到拖环的位置 */
 export const SLED = {
-  width: 0.17, // 两根滑刀离中心线的距离
-  deckY: 0.09, // 板面高度
-  padY: 0.11, // 脚垫高度（靴底踩在这里）
-  grip: [0, 0.125, -0.6], // 提绳环的位置（板面前端）
+  deckY: 0.25, // 盆内底面高度
+  padY: 0.28, // 脚垫高度（靴底踩在这里）
+  radius: 0.82, // 盆沿半径
+  grip: [0, 0.37, -0.78], // 前端拖环的位置（提绳从这里连到手上）
+};
+
+/** 各外观的盆沿/饰条颜色（外观主色铺在盆体上，这里取一个对比色收边） */
+const BASIN_TRIM = {
+  wood: 0x8d5524, stripe: 0xffffff, fish: 0xe3f2fd, bamboo: 0x1b5e20, sakura: 0xfff4f8, gold: 0xfff59d,
+  rainbow: 0xffffff, ice: 0xe0f7fa, cyber: 0xff17a8, magma: 0xffca28, aurora: 0xb388ff, dragon: 0xffd54f,
 };
 
 /**
- * 创建复古木底雪橇：两根精钢滑刀（前端上翘）+ 三根横木 + 木条拼成的板面 + 脚垫 + 前端的提绳环。
- * 角色站在上面滑行；板面木条的图案跟着雪板外观走，商店里买的“雪板外观”就是板面的图案。
- * @param {object} skin 雪板外观（config.SKI_SKINS 的一项）
- * @returns {THREE.Group} 整架雪橇（滑刀贴地，y=0；前方是 -z）
+ * 创建圆形滑盆：扁圆的盆体（盆底圆滑、盆沿外翻）+ 盆沿收边 + 盆内底板 + 脚垫 + 前端拖环，
+ * 再按滑盆等级挂上已解锁的部件。角色站在盆里滑行；商店里买的“滑盆外观”决定盆体图案与配色。
+ *   gear 为已解锁部件 id 的集合（config.SLED_GEAR），省略表示只有原型滑盆。
+ * @param {object} skin 滑盆外观（config.SKI_SKINS 的一项）
+ * @param {Set<string>|null} gear 已解锁的部件
+ * @returns {{group:THREE.Group, gear:object}} 盆体节点（盆底贴地，y=0；前方是 -z）与部件引用
  */
-function createSled(skin) {
+function createBasin(skin, gear = null) {
   const group = new THREE.Group();
   const pat = skin.pattern;
-  const runnerMap = {
-    bamboo: 0x6d4c41,
-    sakura: 0xf48fb1,
-    gold: 0xffca28,
-    rainbow: 0xffe082,
-    ice: 0x80deea,
-    cyber: 0x00e5ff,
-    magma: 0xff6d00,
-    aurora: 0x64ffda,
-    dragon: 0xffd54f,
-  };
-  const woodMap = {
-    bamboo: 0x2e7d32,
-    sakura: 0xf8bbd0,
-    gold: 0xd48a00,
-    ice: 0x4dd0e1,
-    cyber: 0x1a233a,
-    magma: 0x3e2723,
-    aurora: 0x2c3e66,
-    dragon: 0x0b3d5c,
-  };
-  const glowRunner = pat === 'cyber' || pat === 'magma' || pat === 'aurora' || pat === 'dragon' || pat === 'ice' || pat === 'gold';
-  const rCol = runnerMap[pat] ?? 0xb0bec5;
-  const steel = glowRunner
-    ? new THREE.MeshLambertMaterial({ color: rCol, emissive: rCol, emissiveIntensity: pat === 'cyber' || pat === 'magma' ? 0.55 : 0.3, flatShading: true })
-    : flatMat(rCol);
-  const wood = flatMat(woodMap[pat] ?? 0x6d4c41);
+  const on = (id) => !!gear && gear.has(id);
+  const trim = flatMat(BASIN_TRIM[pat] ?? 0xffffff);
+  const texture = skiTexture(skin);
+  const glow = pat === 'gold' || pat === 'ice' || pat === 'cyber' || pat === 'magma' || pat === 'aurora' || pat === 'dragon' || pat === 'rainbow';
+  const parts = { rail: null, fairing: null, wings: null, runners: null, pods: null, ring: null, phoenix: false };
 
-  // —— 滑刀：一根细长的方条，前端（-z）翘起来 ——
-  for (const side of [-1, 1]) {
-    const runner = new THREE.Group();
-    runner.position.x = side * SLED.width;
-    runner.add(mk(new THREE.BoxGeometry(0.03, 0.03, 1.05), steel, [0, 0.015, -0.08]));
-    const tip = mk(new THREE.BoxGeometry(0.03, 0.03, 0.2), steel, [0, 0.093, -0.667]); // 后端刚好接上滑刀前端
-    tip.rotation.x = 0.9; // 翘头
-    runner.add(tip);
-    group.add(runner);
-  }
-
-  // —— 横木：把两根滑刀连起来，上面架板面 ——
-  for (const z of [-0.42, -0.08, 0.3]) group.add(mk(new THREE.BoxGeometry(0.4, 0.035, 0.05), wood, [0, 0.045, z]));
-
-  // —— 板面：三根木条并排，图案用的是雪板外观的贴图 ——
-  const glowPlank = pat === 'gold' || pat === 'ice' || pat === 'cyber' || pat === 'magma' || pat === 'aurora' || pat === 'dragon' || pat === 'rainbow';
-  const extra = glowPlank ? { emissive: skin.color, emissiveIntensity: pat === 'cyber' || pat === 'magma' || pat === 'aurora' ? 0.32 : 0.22 } : {};
-  const plankMat = new THREE.MeshLambertMaterial({ map: skiTexture(skin), ...extra });
-  const plankGeo = new THREE.BoxGeometry(0.085, 0.025, 0.98);
-  for (const x of [-0.095, 0, 0.095]) group.add(mk(plankGeo, plankMat, [x, SLED.deckY - 0.0125, -0.05]));
-
-  // —— 高阶钻石雪橇专属尾翼/光刃装饰（极低面数，辨识度极强） ——
-  if (pat === 'cyber' || pat === 'magma' || pat === 'aurora' || pat === 'dragon') {
-    const finGeo = new THREE.BoxGeometry(0.028, 0.11, 0.22);
-    for (const side of [-1, 1]) {
-      const fin = mk(finGeo, steel, [side * 0.175, SLED.deckY + 0.045, 0.35]);
-      fin.rotation.x = -0.35;
-      fin.rotation.z = side * -0.18;
-      group.add(fin);
-    }
-  }
-
+  // —— 盆体：从盆底中心向外翻到盆沿，再往回收一点形成沿口。图案贴图沿剖面拉伸，木纹/彩虹环一目了然 ——
+  const profile = [[0.16, 0], [0.46, 0.02], [0.66, 0.1], [0.77, 0.2], [0.82, 0.3], [0.79, 0.33], [0.7, 0.29]];
+  const shell = new THREE.MeshLambertMaterial({
+    map: texture, flatShading: true, side: THREE.DoubleSide,
+    ...(glow ? { emissive: skin.color, emissiveIntensity: pat === 'cyber' || pat === 'magma' || pat === 'aurora' ? 0.3 : 0.18 } : {}),
+  });
+  group.add(new THREE.Mesh(new THREE.LatheGeometry(profile.map(([x, y]) => new THREE.Vector2(x, y)), 18), shell));
+  // —— 盆沿收边一圈 + 盆内底板 ——
+  const rim = mk(new THREE.TorusGeometry(0.805, 0.04, 6, 20), trim, [0, 0.32, 0]);
+  rim.rotation.x = PI / 2;
+  group.add(rim);
+  group.add(mk(new THREE.CylinderGeometry(0.7, 0.7, 0.03, 18), new THREE.MeshLambertMaterial({ map: texture, flatShading: true }), [0, SLED.deckY - 0.015, 0]));
   // —— 脚垫：两块深色橡胶垫，靴子踩在上面 ——
-  for (const x of [-0.15, 0.15]) group.add(mk(new THREE.BoxGeometry(0.16, 0.02, 0.3), flatMat(0x263238), [x, SLED.padY - 0.01, 0.02]));
-
-  // —— 提绳环：板面前端一个平放的小木环，提绳从这里连到手上 ——
-  const ring = mk(new THREE.TorusGeometry(0.045, 0.013, 5, 10), wood, [0, SLED.grip[1], SLED.grip[2]]);
+  for (const x of [-0.15, 0.15]) group.add(mk(new THREE.BoxGeometry(0.17, 0.02, 0.3), flatMat(0x263238), [x, SLED.padY - 0.01, 0.01]));
+  // —— 前端拖环：提绳从这里连到手上 ——
+  const ring = mk(new THREE.TorusGeometry(0.05, 0.014, 5, 10), trim, SLED.grip);
   ring.rotation.x = PI / 2;
   group.add(ring);
-  group.add(mk(new THREE.BoxGeometry(0.02, 0.012, 0.07), wood, [0, SLED.grip[1] - 0.005, -0.55]));
-  return group;
+  group.add(mk(new THREE.BoxGeometry(0.05, 0.05, 0.12), trim, [0, 0.34, -0.74]));
+
+  // —— 扶手：两侧各一副珊瑚色把手，转弯时抓得住 ——
+  if (on('rail')) {
+    const rail = new THREE.Group();
+    const gripMat = flatMat(0xff5470);
+    const postMat = flatMat(0xfafafa);
+    for (const side of [-1, 1]) {
+      for (const z of [-0.18, 0.18]) rail.add(mk(new THREE.CylinderGeometry(0.028, 0.034, 0.3, 6), postMat, [side * 0.64, 0.46, z]));
+      const bar = mk(new THREE.CylinderGeometry(0.036, 0.036, 0.5, 6), gripMat, [side * 0.66, 0.61, 0]);
+      bar.rotation.x = PI / 2;
+      rail.add(bar);
+      for (const z of [-0.25, 0.25]) rail.add(mk(new THREE.SphereGeometry(0.045, 6, 5), gripMat, [side * 0.66, 0.61, z]));
+    }
+    group.add(rail);
+    parts.rail = rail;
+  }
+
+  // —— 导流罩：盆前半圆的挡风罩，顶上一道青色饰条 ——
+  if (on('fairing')) {
+    const fairing = new THREE.Group();
+    const cowl = new THREE.Mesh(new THREE.SphereGeometry(0.5, 10, 6, 0, PI), new THREE.MeshLambertMaterial({ color: 0xf4fbff, flatShading: true, side: THREE.DoubleSide }));
+    cowl.rotation.y = PI;
+    const stripe = new THREE.Mesh(new THREE.TorusGeometry(0.5, 0.02, 4, 12, PI), flatMat(0x26c6da, { emissive: 0x00acc1, emissiveIntensity: 0.5 }));
+    stripe.rotation.x = -PI / 2;
+    fairing.add(cowl, stripe);
+    fairing.position.set(0, 0.2, -0.44);
+    fairing.scale.set(0.94, 0.5, 0.9);
+    group.add(fairing);
+    parts.fairing = fairing;
+  }
+
+  // —— 飞翼：盆沿两侧向后掠的两片翼，翼尖发光，腾空时提供滑翔。满级的凤凰之翼把它们染成金红并加长 ——
+  if (on('wings')) {
+    const phoenix = on('phoenix');
+    const wingMat = phoenix
+      ? flatMat(0xffb300, { emissive: 0xff6d00, emissiveIntensity: 0.55 })
+      : flatMat(0xf4fbff, { emissive: 0x80deea, emissiveIntensity: 0.2 });
+    const tipMat = phoenix ? flatMat(0xffe082, { emissive: 0xffab00, emissiveIntensity: 0.9 }) : flatMat(0xb2ebf2, { emissive: 0x26c6da, emissiveIntensity: 0.8 });
+    const size = phoenix ? 1.35 : 1;
+    const wings = [];
+    for (const side of [-1, 1]) {
+      const pivot = new THREE.Group();
+      pivot.position.set(side * 0.72, 0.3, 0.06);
+      const span = 0.92 * size;
+      const panel = mk(new THREE.BoxGeometry(span, 0.03, 0.36 * size), wingMat, [side * span * 0.5, 0, 0]);
+      panel.rotation.y = side * 0.42;
+      pivot.add(panel);
+      const tip = mk(new THREE.BoxGeometry(0.16, 0.018, 0.3 * size), tipMat, [side * (span - 0.02), 0.012, side * span * 0.22]);
+      tip.rotation.y = side * 0.42;
+      pivot.add(tip);
+      pivot.rotation.z = side * 0.16;
+      group.add(pivot);
+      wings.push(pivot);
+    }
+    if (phoenix) {
+      for (const x of [-0.2, 0, 0.2]) {
+        const feather = mk(new THREE.BoxGeometry(0.07, 0.016, 0.7), wingMat, [x * 1.6, 0.3, 0.62]);
+        feather.rotation.x = -0.16;
+        group.add(feather);
+      }
+    }
+    parts.wings = wings;
+    parts.phoenix = phoenix;
+  }
+
+  // —— 钛合金滑刃：盆底三道细长刀刃 ——
+  if (on('runners')) {
+    const runners = new THREE.Group();
+    for (const x of [-0.3, 0, 0.3]) runners.add(mk(new THREE.BoxGeometry(0.03, 0.03, 1.0), flatMat(0xcfd8dc, { emissive: 0x78909c, emissiveIntensity: 0.35 }), [x, 0.03, 0]));
+    group.add(runners);
+    parts.runners = runners;
+  }
+
+  // —— 推进挂架：盆尾两侧的两个小推进筒，火箭和加速带因此更猛 ——
+  if (on('pods')) {
+    const pods = new THREE.Group();
+    for (const side of [-1, 1]) {
+      const tube = mk(new THREE.CylinderGeometry(0.075, 0.085, 0.36, 8), flatMat(0x455a64), [side * 0.46, 0.3, 0.44]);
+      tube.rotation.x = PI / 2;
+      const nozzle = mk(new THREE.CylinderGeometry(0.09, 0.07, 0.07, 8), flatMat(0xff7043, { emissive: 0xff5722, emissiveIntensity: 0.5 }), [side * 0.46, 0.3, 0.64]);
+      nozzle.rotation.x = PI / 2;
+      pods.add(tube, nozzle);
+    }
+    group.add(pods);
+    parts.pods = pods;
+  }
+
+  // —— 磁力护环：盆沿外一圈细光环，把金币鱼干往身边吸 ——
+  if (on('ring')) {
+    const ring2 = new THREE.Mesh(new THREE.TorusGeometry(0.93, 0.018, 5, 30), new THREE.MeshBasicMaterial({ color: 0xff4fd8, transparent: true, opacity: 0.85 }));
+    ring2.rotation.x = PI / 2;
+    ring2.position.y = 0.3;
+    group.add(ring2);
+    parts.ring = ring2;
+  }
+
+  return { group, gear: parts };
 }
 
 // =============================================================
@@ -919,22 +980,23 @@ const SPECIES = {
 };
 
 /**
- * 创建滑雪角色：穿着滑雪服、围着围巾，站在一架复古木底雪橇上，右手牵着提绳
- * 根据 skin.species 选择物种（缺省为暹罗猫）。角色的“前方”是局部 -z 方向，滑刀贴地（y=0）。
+ * 创建滑雪角色：穿着滑雪服、围着围巾，站在一只圆形滑盆里，右手牵着拖环上的提绳
+ * 根据 skin.species 选择物种（缺省为暹罗猫）。角色的“前方”是局部 -z 方向，盆底贴地（y=0）。
  * 节点结构：root ├─ lean（靴子、裤腿、夹克、手臂、头、尾巴、围巾、火箭）
- *                ├─ sled（雪橇，不随 lean 侧倾，避免转弯时滑刀插进雪里）
- *                ├─ rope（提绳：一头在雪橇上、一头在右手上，所以直接挂在 root 下）
+ *                ├─ sled（滑盆，不随 lean 侧倾，避免转弯时盆沿插进雪里）
+ *                ├─ rope（提绳：一头在滑盆上、一头在右手上，所以直接挂在 root 下）
  *                ├─ shield、magnetRing
  * 所有物种共用一副身材（见 BASE_SHAPE），各自保留头、耳朵、脸、尾巴和配饰。
  * @param {object} skin 角色外观（config.CAT_SKINS 的一项）
- * @param {object} skiSkin 雪板外观（config.SKI_SKINS 的一项，决定雪橇板面的图案）
+ * @param {object} skiSkin 滑盆外观（config.SKI_SKINS 的一项，决定盆体的图案）
+ * @param {Iterable<string>|null} gear 已解锁的滑盆部件 id（config.sledGear(...).ids）；省略时只有原型滑盆
  * @returns {{root:THREE.Group, lean:THREE.Group, parts:object}}
  */
-export function createCat(skin, skiSkin) {
+export function createCat(skin, skiSkin, gear = null) {
   const spec = SPECIES[skin.species] || SPECIES.siamese;
   const root = new THREE.Group(); // 根节点：位置 + 朝向
   const lean = new THREE.Group(); // 倾斜节点：转弯时侧身、踉跄时摇晃
-  const sled = new THREE.Group(); // 雪橇节点：与 lean 平级，始终贴地
+  const sled = new THREE.Group(); // 滑盆节点：与 lean 平级，始终贴地
   root.add(lean, sled);
 
   // —— 构建上下文：体型、配色、几何体缓存 ——
@@ -950,8 +1012,9 @@ export function createCat(skin, skiSkin) {
   const g = sh.build; // 体型粗细
   const ctx = { skin, sh, C, G, S };
 
-  // —— 雪橇 ——
-  sled.add(createSled(skiSkin));
+  // —— 滑盆（含部件） ——
+  const basin = createBasin(skiSkin, gear ? new Set(gear) : null);
+  sled.add(basin.group);
 
   // —— 各部位的高度：从雪橇板面一路往上量，短腿物种只会让裤腿变短 ——
   const legLen = sh.legLen - sh.dy; // 裤腿长
@@ -1084,7 +1147,7 @@ export function createCat(skin, skiSkin) {
   return {
     root,
     lean,
-    parts: { head, tail, tailSegs, arms, scarfTail, flame, flameCore, flameOuter, shield, magnetRing, sled, rope, ropeSegs },
+    parts: { head, tail, tailSegs, arms, scarfTail, flame, flameCore, flameOuter, shield, magnetRing, sled, rope, ropeSegs, gear: basin.gear },
   };
 }
 
@@ -1607,40 +1670,26 @@ export function textTexture(text, w, h, bg, fg) {
 }
 
 /**
- * 创建终点拱门
+ * 创建里程拱门：每 500 米横跨雪道的一道门，横幅上写着“500 米”；里程碑换成金色
  * @param {number} width 赛道宽度
+ * @param {string} label 横幅文字
+ * @param {number} color 立柱颜色
+ * @param {string} ink 横幅文字颜色（CSS 颜色）
  */
-export function createFinishGate(width) {
+export function createMarkerGate(width, label, color = 0x1e88e5, ink = '#1e88e5') {
   const g = new THREE.Group();
   const half = width / 2 + 0.6;
-  const postMat = flatMat(0x1e88e5);
-  [-1, 1].forEach((s) => {
+  const postMat = flatMat(color);
+  for (const s of [-1, 1]) {
     g.add(mk(new THREE.CylinderGeometry(0.28, 0.32, 5.2, 8), postMat, [s * half, 2.6, 0]));
     g.add(mk(new THREE.SphereGeometry(0.42, 8, 6), flatMat(0xffc107), [s * half, 5.3, 0]));
-  });
-  // 横幅：正反两面都贴“终点”字样
-  const tex = textTexture('终点 FINISH', 512, 96, '#ffffff', '#ff7043');
-  const banner = new THREE.Mesh(new THREE.BoxGeometry(half * 2, 1.2, 0.15), [
-    flatMat(0x1e88e5), flatMat(0x1e88e5), flatMat(0x1e88e5), flatMat(0x1e88e5),
-    new THREE.MeshBasicMaterial({ map: tex }), new THREE.MeshBasicMaterial({ map: tex }),
-  ]);
+  }
+  // 横幅：正反两面都贴着字
+  const tex = textTexture(label, 512, 96, '#ffffff', ink);
+  const side = new THREE.MeshBasicMaterial({ map: tex });
+  const banner = new THREE.Mesh(new THREE.BoxGeometry(half * 2, 1.2, 0.15), [postMat, postMat, postMat, postMat, side, side]);
   banner.position.set(0, 4.5, 0);
   g.add(banner);
-  // 地上的黑白格终点线
-  const c = platform.createCanvas();
-  c.width = 256;
-  c.height = 32;
-  const cg = c.getContext('2d');
-  for (let x = 0; x < 16; x++) for (let y = 0; y < 2; y++) {
-    cg.fillStyle = (x + y) % 2 ? '#222' : '#fff';
-    cg.fillRect(x * 16, y * 16, 16, 16);
-  }
-  const lineTex = new THREE.CanvasTexture(c);
-  lineTex.colorSpace = THREE.SRGBColorSpace;
-  const line = new THREE.Mesh(new THREE.PlaneGeometry(width, 1.2), new THREE.MeshBasicMaterial({ map: lineTex }));
-  line.rotation.x = -Math.PI / 2;
-  line.position.y = 0.04;
-  g.add(line);
   return g;
 }
 

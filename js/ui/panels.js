@@ -156,37 +156,12 @@ export function paintSettings(ui, c, cw, L, repaint) {
       repaint();
     });
   });
-  // 独立跳跃键开关（默认开启，短按起跳 / 长按空中空翻）
-  row_('独立跳跃键', 40, (t) => {
-    const sx = cw - 12 - 64;
-    box(c, sx, t + 6, 64, 28, 14, save.jumpBtn ? '#00c853' : '#78909c');
-    text(c, save.jumpBtn ? '开' : '关', sx + 32, t + 21, { size: 16, outline: false });
-    hot(L, sx, t + 6, 64, 28, () => {
-      save.jumpBtn = !save.jumpBtn;
-      persist();
-      ui.hud.refresh();
-      repaint();
-    });
-  });
-  // 跳跃键位置：左 / 右（默认左侧，左右手分工更均衡）
-  row_('跳跃键位置', 40, (t) => {
-    const sx = cw - 12 - 74;
-    const isLeft = save.jumpSide !== 'right';
-    box(c, sx, t + 6, 74, 28, 14, isLeft ? '#1e88e5' : '#00897b');
-    text(c, isLeft ? '左侧' : '右侧', sx + 37, t + 21, { size: 14, outline: false });
-    hot(L, sx, t + 6, 74, 28, () => {
-      save.jumpSide = isLeft ? 'right' : 'left';
-      persist();
-      ui.hud.relayoutJump();
-      repaint();
-    });
-  });
   // 操作说明
   row_('操作说明', 78, (t) => {
     [
-      '起点：下拉至金色完美区松手触发完美弹射',
-      '滑行：左右转向 · 上推俯冲加速 · 下拉急刹',
-      '跳跃：跳跃键/空格短按起跳，长按触发空中空翻',
+      '起点：拉进金色完美区松手发射',
+      '滑行：屏幕右侧左右拖动转向',
+      '越往下滑坡越缓，升级装备滑更远',
     ].forEach((ln, i) =>
       text(c, ln, cw - 12, t + 20 + i * 19, { size: 11, outline: false, weight: 700, color: 'rgba(255, 255, 255, .92)', align: 'right' }));
   });
@@ -236,7 +211,7 @@ export function paintRecharge(ui, c, cw, L, repaint) {
   ], { h: 28, bg: 'rgba(10, 25, 50, .45)', padX: 14, padL: 14 });
   y += 32;
 
-  text(c, '高级角色、雪橇与雪场地图需使用钻石解锁', cw / 2, y, {
+  text(c, '高级角色、滑盆与雪场地图需使用钻石解锁', cw / 2, y, {
     size: 11, outline: false, weight: 700, color: '#d8ecff',
   });
   y += 16;

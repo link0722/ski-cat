@@ -29,7 +29,6 @@ npm run build
 - **关联 Issue 规则（重要）**：
   - 统一在 PR 正文和提交中使用 **`Refs #<编号>`**。
   - **禁止**在 PR 中使用 `Fixes #` / `Closes #` / `Resolves #` 自动关闭 Issue——Issue 应保持打开直到目标版本真正上线并完成线上可用性验证后，再由发布回访流程或维护者关闭。
-
 ## 3. 提交 PR 前的本地必跑检查
 
 修改完成后，请在本地执行与 CI 相同的校验命令，并将结果摘要填入 PR 模板：
@@ -41,12 +40,13 @@ npm run check:docs
 # 2. 离线缓存清单（sw.js）与小游戏打包合规检查（需 npm ci）
 npm run check
 
-# 3. 地形物理与 1000 关长线养成 / 存档迁移检查
+# 3. 地形物理 / 养成经济与存档迁移检查
 npm run check:terrain
 npm run check:progression
 
-# 4. 关卡可通性与三鱼干全收集自检（快速冒烟 1~100 关，完整 1~1000 关）
+# 4. 无限雪山自检（默认前 240 块约 30 公里，全量 1 1000 约 128 公里）
 node tools/check-levels.mjs 1 100
+node tools/check-levels.mjs --calibrate   # 改了数值后，实测解算缓坡坡度表 PROFILE.grade
 ```
 
 ## 4. 版本号与更新日志约定
