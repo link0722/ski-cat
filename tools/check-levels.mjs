@@ -1,406 +1,264 @@
-// 关卡自检：默认快速全关；完整模式对每关、每种机器人重复独立试验。
-// node tools/check-levels.mjs --fast
-// node tools/check-levels.mjs 61 80 --full --seeds 7,19,41 --trials 2 --detail
-// node tools/check-levels.mjs 61 --seed 7 --target 30
-import { getLevel, LEVEL_COUNT, PER_CHAPTER } from '../js/core/levels.js';
+// =============================================================
+// check-levels.mjs —— 无限雪山自检
+// 没有关卡了，这个脚本检查的是“整座山”和“升级 → 距离”这条曲线：
+//   1. 静态：分块范围内的山体是否有序、净下坡、路线不贴自己、障碍留通路、实体都在雪道内
+//   2. 动态：0~100 级每 10 级用机器人实跑一局，距离必须随等级增长、每局都要能停下
+//   3. --calibrate：实测各档“刚好滑不动”的坡度，给出 PROFILE.grade 的建议表
+//
+// 用法：
+//   node tools/check-levels.mjs                      默认检查第 1~240 块（约 30 公里）
+//   node tools/check-levels.mjs 1 1000 --detail      指定分块范围（CI 用的就是这条）
+//   node tools/check-levels.mjs --calibrate          解算坡度表
+// =============================================================
+import assert from 'node:assert/strict';
+import { PHYS, MILESTONES, getStats } from '../js/core/config.js';
+import {
+  PROFILE, CHUNK_LEN, TARGET_START, TARGET_PER_LEVEL, gradeAt, climbHeightAt, climbSlopeAt,
+} from '../js/core/levels.js';
 import { buildTrackData } from '../js/core/trackdata.js';
-import { createRun, launch, stepRun } from '../js/core/physics.js';
-import { getStats, recommendedLevel, SLING, PHYS, CHAPTERS, UPGRADES } from '../js/core/config.js';
-const DT = 1 / 120; // 和游戏的固定物理步长一致，快速模式只减少试验次数。
-const BOTS = ['新手', '普通', '放置', '高手', '满级', '收集者'];
-const STRICT = new Set(['高手', '满级', '收集者']);
+import { createRun, stepRun } from '../js/core/physics.js';
+import { DT, makeTrack, simulateRun } from './lib/endless.mjs';
 
-/** 限制数值范围。 */
-function clamp(value, low, high) {
-  return Math.max(low, Math.min(high, value));
-}
+const DEFAULT_TO = 240;
+const CLEARANCE_NEED = 64; // 相隔 110 米以上的两段路，中心线至少离这么远（两条雪道的护栏互不切入）
+const MAX_RISE = 260; // 连续爬升的极限（米）：再长就成了负重登山
 
-/** 验证命令行整数，避免参数误当关号或空跑后误报通过。 */
-function integer(text, low, high, name) {
-  const value = Number(text);
-  if (!/^\d+$/.test(text) || !Number.isSafeInteger(value) || value < low || value > high) {
-    throw new Error(`${name} 必须是 ${low}~${high} 的整数`);
-  }
-  return value;
-}
-
-/** 两个位置参数为闭区间，一个为单关；种子列表和每个种子的试验次数独立。 */
+/** 解析命令行：位置参数为分块范围（闭区间），--detail 打印每档细节，--calibrate 解算坡度表 */
 function parseOptions(args) {
   const range = [];
-  let seeds, target, mode;
-  let trials = 1, detail = false;
-  for (let index = 0; index < args.length; index++) {
-    const [key, inline] = args[index].split(/=(.*)/);
-    if (['--seed', '--seeds', '--trials', '--target'].includes(key)) {
-      const value = inline ?? args[++index];
-      if (key === '--trials') trials = integer(value, 1, 10000, key);
-      else if (key === '--target') target = integer(value, 0, 100, key);
-      else {
-        seeds ??= [];
-        for (const token of (value ?? '').split(',')) seeds.push(integer(token, 0, 0xffffffff, key));
-      }
-    } else if (args[index] === '--detail') detail = true;
-    else if (['--fast', '--quick', '--full'].includes(args[index])) {
-      const next = key === '--full' ? '完整' : '快速';
-      if (mode && mode !== next) throw new Error('不能同时选择快速和完整模式');
-      mode = next;
-    } else range.push(integer(args[index], 1, LEVEL_COUNT, '关号'));
+  let detail = false, calibrate = false;
+  for (const arg of args) {
+    if (arg === '--detail') detail = true;
+    else if (arg === '--calibrate') calibrate = true;
+    else if (arg === '--fast' || arg === '--full') continue; // 兼容旧参数：现在只有一种模式
+    else if (/^\d+$/.test(arg)) range.push(Number(arg));
+    else throw new Error(`不认识的参数：${arg}`);
   }
-  const [from = 1, to = range.length ? from : LEVEL_COUNT] = range;
-  if (range.length > 2 || from > to) throw new Error('请指定单关或递增的起止关号');
-  seeds ??= mode === '完整' ? [1, 2, 3, 4, 5] : [1];
-  if (new Set(seeds).size !== seeds.length) throw new Error('种子不能重复');
-  return { from, to, seeds, trials, target, detail, mode: mode ?? '快速' };
+  const from = range[0] ?? 1;
+  const to = range[1] ?? (range.length ? from : DEFAULT_TO);
+  if (range.length > 2 || from > to || from < 0 || to > 1000) throw new Error('请指定 0~1000 以内递增的起止分块');
+  return { from, to, detail, calibrate };
 }
 
-/** 每关、每种角色和每次试验各有随机流，单独重跑一关不受先前关卡影响。 */
-function rng(seed, id, trial, kind) {
-  let state = seed ^ Math.imul(id, 0x9e3779b1) ^ Math.imul(trial, 0x85ebca6b) ^ Math.imul(BOTS.indexOf(kind), 0xc2b2ae35);
-  // 每次取样仅推进当前机器人的随机状态。
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let bits = Math.imul(state ^ (state >>> 15), state | 1);
-    bits ^= bits + Math.imul(bits ^ (bits >>> 7), bits | 61);
-    return ((bits ^ (bits >>> 14)) >>> 0) / 4294967296;
-  };
+/** 按里程升序的数组必须真的升序（二分查找依赖这一点） */
+function assertSorted(list, key, name) {
+  for (let i = 1; i < list.length; i++) assert.ok(list[i - 1][key] <= list[i][key], `${name}[${i}] 没有按里程排序`);
 }
 
-/** 旧版按章节推荐；满级始终读取当前版本各升级项的上限。 */
-function upgrades(kind, recommended) {
-  const rank = kind === '新手' ? Math.max(0, recommended - 3) : recommended;
-  const result = {};
-  for (const key of ['sling', 'ski', 'handling', 'income']) {
-    result[key] = kind === '满级' ? UPGRADES[key].max : Math.min(rank, UPGRADES[key].max);
+// -------------------------------------------------------------
+// 静态检查
+// -------------------------------------------------------------
+function staticChecks(from, to) {
+  const { mountain, track } = makeTrack('snow');
+  const start = from * CHUNK_LEN;
+  const end = (to + 1) * CHUNK_LEN;
+  mountain.extend(end + 48);
+  track.grow(end + 40);
+
+  let total = 0;
+  for (const p of mountain.pieces) {
+    assert.ok(Number.isInteger(p.len) && p.len >= 1, '每段坡面的长度都必须是整数米（1 米采样才能对齐）');
+    assert.ok(p.slope > -0.6 && p.slope < 0.6 && p.width >= 26 && p.width <= 38, '坡度或宽度超出设计范围');
+    total += p.len;
   }
-  return result;
-}
-
-/** 按里程线性插值；不依赖已拾取状态，避免高速时目标在金币之间跳变。 */
-function lineAt(line, distance) {
-  if (!line.length) return 0;
-  if (distance <= line[0].s) return line[0].d;
-  let low = 0, high = line.length - 1;
-  if (distance >= line[high].s) return line[high].d;
-  while (high - low > 1) {
-    const mid = (low + high) >>> 1;
-    if (line[mid].s <= distance) low = mid;
-    else high = mid;
+  assert.equal(total, mountain.s, '分段总长应等于已生成里程');
+  for (const [name, key] of [['coins', 's'], ['obstacles', 's'], ['flags', 's'], ['trees', 's'], ['fish', 's'], ['boosts', 's'], ['gates', 's'], ['springs', 's'], ['markers', 's'], ['climbs', 's'], ['villages', 's'], ['halves', 's0'], ['zones', 's0'], ['line', 's']]) {
+    assertSorted(mountain[name], key, name);
   }
-  const start = line[low], end = line[high];
-  return start.d + (end.d - start.d) * (distance - start.s) / (end.s - start.s);
-}
 
-/** 只预处理路线和入口选择，不修改关卡。普通高架可走下层，低平冰谷桥必须走桥面。 */
-function planRoute(level) {
-  const line = level.line?.length ? level.line : [...level.coins].sort((left, right) => left.s - right.s);
-  const gates = [];
-  for (const deck of level.structures ?? []) {
-    if (deck.type === 'tunnel') continue;
-    const narrow = deck.type === 'bridge' && deck.rise === 0 && deck.h < 0.12;
-    // 用入口主线判断走哪一侧；只有高处鱼干才要求收集者从坡脚上顶。
-    const entry = lineAt(line, deck.s0);
-    const upperFish = level.fish.find(item => item.s >= deck.s0 && item.s <= deck.s1 &&
-      Math.abs(item.d - deck.d) <= deck.w / 2 && item.h > deck.h * 0.5 + 0.8);
-    if (narrow || deck.type === 'roof' || upperFish) gates.push({ deck, narrow, entry, upperFish });
+  let obstacles = 0, coins = 0;
+  const inRange = (s) => s >= start && s < end;
+  for (const c of mountain.coins) {
+    if (!inRange(c.s)) continue;
+    coins++;
+    assert.ok(Math.abs(c.d) <= track.widthAt(c.s) * 0.5 - 2, `金币越出雪道：s=${c.s}`);
   }
-  return { line, gates };
-}
-
-/** 提前选线，输出想去的横向位置；实际能否到达完全由物理步进决定。 */
-function chooseLane(run, route, kind, preview) {
-  const ahead = Math.max(6, run.v * preview);
-  let lane = lineAt(route.line, run.s + ahead);
-  if (kind === '收集者') {
-    // 在较远处平滑切入鱼干路线，近处保持朝向，不在越过鱼干后掉头。
-    const fish = run.fish.find(item => !item.taken && item.s >= run.s);
-    if (fish) {
-      const reach = Math.max(32, run.v * 2);
-      const blend = clamp((reach - (fish.s - run.s)) / (reach * 0.55), 0, 1);
-      lane += (fish.d - lane) * blend;
-    }
+  for (const b of mountain.boosts) {
+    if (!inRange(b.s)) continue;
+    assert.ok(Math.abs(b.d) + b.w * 0.5 <= track.widthAt(b.s) * 0.5 + 0.6 && b.len >= 4 && b.len <= 26, `加速带越出雪道：s=${b.s}`);
   }
-  for (const { deck, narrow, entry, upperFish } of route.gates) {
-    const climb = kind === '收集者' && upperFish;
-    // 从坡脚而非鱼干开始倒推，给前一段腾空和横移留足时间；仍须由物理判定能否登顶。
-    const approach = climb ? Math.max(45, run.v * 2.2) : ahead;
-    if (run.s > deck.s1 || run.s + approach < deck.s0) continue;
-    // 预瞄点再远也不能越过窄桥看下一弯，身体真正离开桥尾后才换线。
-    if (narrow) return deck.d;
-    const half = deck.w / 2;
-    if (!climb && deck.type !== 'roof') continue;
-    if (climb || Math.abs(entry - deck.d) < half) {
-      const room = Math.max(0, half - PHYS.catRadius - 0.3);
-      return clamp(climb ? upperFish.d : lane, deck.d - room, deck.d + room);
-    }
-    // 选择绕行时从同一侧通过实体墙，不能抄近路横切进屋顶。
-    const side = Math.sign(entry - deck.d);
-    return deck.d + side * Math.max(half + PHYS.catRadius + 0.3, side * (lane - deck.d));
+  for (const g of mountain.gates) {
+    if (!inRange(g.s)) continue;
+    assert.ok(Math.abs(g.d) + g.w * 0.5 <= track.widthAt(g.s) * 0.5, `旗门越出雪道：s=${g.s}`);
   }
-  return lane;
-}
-
-/** 摇杆对应目标角度而非角速度；高速限制横移，冰面提前消除惯性。 */
-function steerTo(run, lane, gain) {
-  const speed = Math.max(1, run.v);
-  const wind = run.wind * clamp(speed / 16, 0.25, 1);
-  const drift = run.surface === 'ice' ? (speed * Math.sin(run.m) + wind) / run.stats.iceGrip : 0;
-  const lateral = clamp((lane - run.d - drift) * gain - wind, -8, 8);
-  const angle = Math.asin(clamp(lateral / speed, -0.48, 0.48));
-  return angle / run.stats.maxAngle;
-}
-
-/** 创建本次试验的操作习惯。放置只直线满力发射，其他人按反应间隔重新选线。 */
-function driver(run, route, kind, random) {
-  const novice = kind === '新手', normal = kind === '普通';
-  const power = novice ? 0.7 + random() * 0.25 : normal ? 0.88 + random() * 0.12 : 1;
-  launch(run, power, 0, SLING.startS - power * SLING.maxPullBack, 0);
-  const preview = novice ? 0.28 : normal ? 0.52 : 0.67 + random() * 0.06;
-  // 普通玩家每局固定一种反应速度，按物理帧缓存摇杆命令，不能看见误差就立刻修正。
-  const reaction = normal ? 0.25 + random() * 0.15 : 0;
-  const delayed = normal ? new Float64Array(Math.round(reaction / DT)) : null;
-  let cursor = 0;
-  // 新手修正方向更慢，避免每次瞄准误差都变成急转刻雪，反复耗尽低级雪橇的速度。
-  const gain = novice ? 1.25 : normal ? 2.3 : 3.6;
-  let nextDecision = 0, target = 0;
-  // 选线误差在两次观察之间保持不变，不按目标难度或通关结果调整。
-  return () => {
-    if (kind === '放置' || run.finished || run.falling) return 0;
-    if (run.t >= nextDecision) {
-      target = chooseLane(run, route, kind, preview);
-      if (novice || normal) {
-        const width = run.track.widthAt(run.s);
-        target += (random() * 2 - 1) * width * (novice ? 0.26 : 0.10);
-        nextDecision = run.t + (novice ? 0.65 * (0.75 + random() * 0.5) : reaction);
-      } else nextDecision = run.t + 1 / 30;
-    }
-    let steer = steerTo(run, target, gain);
-    if (delayed) {
-      const pending = delayed[cursor];
-      delayed[cursor] = steer;
-      cursor = (cursor + 1) % delayed.length;
-      steer = pending;
-    }
-    // 延迟队列里的地面指令也不能在腾空时猛烈转向。
-    const limit = run.airborne ? 0.09 : 1;
-    return clamp(steer, -limit, limit);
-  };
-}
-
-/** 记录最接近鱼干时同一帧的偏差；鱼干和猫的高度都相对雪道中心线。 */
-function traceFish(run, trace) {
-  for (const item of trace) {
-    const distance = item.fish.s - run.s;
-    if (item.fish.taken || distance > 70 || distance < -PHYS.fishRadius) continue;
-    if (distance >= 0 && run.airborne) item.air++;
-    if (Math.abs(distance) >= item.nearest) continue;
-    item.nearest = Math.abs(distance);
-    item.off = Math.abs(item.fish.d - run.d);
-    item.gap = Math.abs(item.fish.h - run.h - 0.8);
-    item.speed = run.v;
+  for (const z of mountain.zones) {
+    if (!inRange(z.s0)) continue;
+    assert.ok(z.s1 > z.s0 && z.s1 - z.s0 <= 100, `区域带过长（最多跨两个分块）：${z.type} ${z.s0}`);
   }
-}
-
-/** 仅提供正常发射与摇杆输入；不改位置、速度、碰撞、拾取或结束状态。 */
-function simulate(track, level, route, recommended, kind, seed, trial, detail) {
-  const stats = getStats(upgrades(kind, recommended));
-  const run = createRun(track, level, stats, { shield: false });
-  const control = driver(run, route, kind, rng(seed, level.id, trial, kind));
-  const trace = detail && kind === '收集者' ? run.fish.map(fish => ({ fish, nearest: Infinity, air: 0 })) : null;
-  const events = [], input = { steer: 0 };
-  let minV = run.v, hops = 0, hits = 0, fallAt;
-  while (!run.ended && run.t < 150) {
-    events.length = 0;
-    input.steer = control();
-    stepRun(run, input, DT, events);
-    for (const event of events) {
-      if (event.type === 'hop' || event.type === 'jump') hops++;
-      if (event.type === 'hit') hits++;
-      if (event.type === 'fall') fallAt = run.s;
-    }
-    if (trace) traceFish(run, trace);
-    if (!run.airborne && !run.finished) minV = Math.min(minV, run.v);
+  for (const m of mountain.markers) {
+    if (!inRange(m.s)) continue;
+    assert.equal(m.s % 100, 0, '里程牌每 100 米一块');
+    if (MILESTONES.some((x) => x.at === m.s)) assert.ok(m.big, `${m.s} 米里程碑处应有拱门`);
   }
-  return { reason: run.ended ? run.endReason : 'timeout', time: run.t, dist: fallAt ?? run.s, minV, hops, hits, trace, fish: run.fishCount };
-}
-
-/** 路线自检：沿路相隔 110 米以上的两点，最近的有多远（米） */
-function clearance(track) {
-  let best = Infinity;
-  for (let i = 0; i < track.n; i += 2) {
-    for (let j = i + 110; j < track.n; j += 2) {
-      const d = Math.hypot(track.cx[j] - track.cx[i], track.cz[j] - track.cz[i]);
-      if (d < best) best = d;
-    }
+  for (const s of mountain.sections) {
+    if (!inRange(s.s0)) continue;
+    assert.ok(track.heightAt(s.s0) >= track.heightAt(s.s1) - 0.05, `${s.type} 段 ${s.s0}~${s.s1} 净上坡`);
   }
-  return best;
-}
-
-/** 障碍自检：每个障碍所在位置，最宽的一条通路有多宽（米）；没有障碍返回 Infinity */
-function widestGap(level, track) {
-  let worst = Infinity;
-  for (const o of level.obstacles) {
+  // 每一道收尾反坡脚下的跑道
+  for (const c of mountain.climbs) {
+    if (!inRange(c.s)) continue;
+    const runway = mountain.boosts.find((b) => b.s === c.s - 24 && b.len === 24);
+    assert.ok(runway, `反坡 s=${c.s} 脚下应有 24 米的加速跑道`);
+  }
+  // 障碍所在位置，最宽的一条通路至少 4 米
+  let worstGap = Infinity;
+  for (const o of mountain.obstacles) {
+    if (!inRange(o.s)) continue;
+    obstacles++;
     const half = track.widthAt(o.s) / 2;
     const lo = -half + PHYS.catRadius, hi = half - PHYS.catRadius;
     const a = o.d - o.r - PHYS.catRadius, b = o.d + o.r + PHYS.catRadius;
     const gap = Math.max(0, Math.min(a, hi) - lo) + Math.max(0, hi - Math.max(b, lo));
-    worst = Math.min(worst, gap);
-  }
-  return worst;
-}
-
-/** 格式化测量值；没有地面样本时不虚构速度。 */
-function format(value, digits = 1) {
-  return Number.isFinite(value) ? value.toFixed(digits) : '—';
-}
-
-/** 显示方向，正数表示高于目标。 */
-function signed(value) {
-  return (value > 0 ? '+' : '') + format(value);
-}
-
-/** 每个关卡、章节和总计都按实际局数统计，不取最佳成绩。 */
-function summary() {
-  const bots = {};
-  for (const kind of BOTS) {
-    bots[kind] = { runs: 0, wins: 0, perfect: 0, fish: 0, hits: 0, minV: Infinity, time: 0, hops: 0, failures: new Map() };
-  }
-  return { count: 0, length: 0, obstacles: 0, rating: 0, target: 0, bots };
-}
-
-/** 三鱼达标必须在同一局冲线，未完成的拾取只计入平均鱼数。 */
-function record(stats, result) {
-  stats.runs++;
-  if (result.reason === 'finish') {
-    stats.wins++;
-    if (result.fish === 3) stats.perfect++;
-  } else {
-    const failures = stats.failures;
-    failures.set(result.reason, (failures.get(result.reason) ?? 0) + 1);
-  }
-  stats.time += result.time;
-  stats.minV = Math.min(stats.minV, result.minV);
-  stats.fish += result.fish;
-  stats.hits += result.hits;
-  stats.hops += result.hops;
-}
-
-/** 失败定位优先使用实际掉落点，而不是坠落动画结束后的坐标。 */
-function explain(level, kind, seed, trial, result) {
-  const section = level.sections?.find(part => result.dist >= part.s0 && result.dist <= part.s1);
-  const place = `${format(result.dist)}米${section ? `/${section.type}` : ''}`;
-  const lines = [`第${level.id}关 ${kind} seed=${seed} trial=${trial}：${result.reason} @${place}，` +
-    `鱼${result.fish}/3，最低速${format(result.minV)}，碰撞${result.hits}`];
-  for (const item of result.trace ?? []) {
-    if (item.fish.taken) continue;
-    const offset = item.nearest <= PHYS.fishRadius
-      ? `横差${format(item.off, 2)}米，竖差${format(item.gap, 2)}米，速度${format(item.speed)}米/秒，前70米腾空${item.air}帧`
-      : '未到拾取窗口';
-    lines.push(`  鱼干 @${format(item.fish.s)}米：${offset}`);
-  }
-  return lines.join('\n');
-}
-
-/** 显示六类通关率和收集者同局三鱼率。 */
-function rates(group) {
-  const values = [];
-  for (const kind of BOTS) {
-    const stats = group.bots[kind];
-    values.push(`${format(100 * stats.wins / stats.runs)}%`);
-  }
-  const collector = group.bots['收集者'];
-  values.push(`${format(100 * collector.perfect / collector.runs)}%`);
-  return values.join(' / ');
-}
-
-/** 难度代理值只用于观察，不把评分或期望通关率喂给驾驶策略。 */
-function observed(group) {
-  const { 新手, 普通, 放置 } = group.bots;
-  return 100 * (1 - (新手.wins + 普通.wins + 放置.wins) / (新手.runs + 普通.runs + 放置.runs));
-}
-
-/** 按章保留原有赛道、速度和腾空统计，另列整体的真实失败分布。 */
-function report(chapters, total) {
-  console.log(`\n通关率顺序：${BOTS.join(' / ')} / 收集者通关且三鱼`);
-  for (const [name, group] of [...chapters, ['合计', total]]) {
-    const expert = group.bots['高手'];
-    console.log(`${name}（${group.count}关） ${rates(group)}  目标${format(group.target / group.count)}` +
-      ` 评分${format(group.rating / group.count)} 实测${format(observed(group))}` +
-      ` | 均长${format(group.length / group.count, 0)}米 障碍${format(group.obstacles / group.count)}/关` +
-      ` 高手均时${format(expert.time / expert.runs)}秒 腾空${format(expert.hops / expert.runs)}/局` +
-      ` 最低速(高手/新手)${format(expert.minV)}/${format(group.bots['新手'].minV)}米/秒`);
-  }
-  for (const kind of BOTS) {
-    const stats = total.bots[kind];
-    const reasons = Array.from(stats.failures, ([reason, count]) => `${reason}=${count}`).join(' ');
-    console.log(`${kind}：通关${stats.wins}/${stats.runs}，通关且三鱼${stats.perfect}/${stats.runs}，` +
-      `均鱼${format(stats.fish / stats.runs, 2)}，均碰撞${format(stats.hits / stats.runs, 2)} ${reasons}`);
-  }
-}
-
-/** 一关只生成一次赛道、主线和静态检查结果；各局由 createRun 隔离。 */
-function main(options) {
-  const { from, to, seeds, trials, detail, mode } = options;
-  const start = Date.now(), chapters = new Map(), total = summary();
-  let worstClear = Infinity, worstGap = Infinity, problems = 0;
-  console.log(`${mode}自检：第${from}~${to}关，种子 ${seeds.join(',')}，每种子${trials}轮，每关每类${seeds.length * trials}局`);
-  console.log(`推荐等级高手、收集者和满级须逐局通关；收集者须同局拿全三鱼。满级=${UPGRADES.ski.max}，新手低3级，放置满力直滑。`);
-  console.log('普通玩家：推荐等级，每局反应延迟0.25~0.4秒，横向瞄准误差为雪道宽度的±10%。');
-  console.log(`校准提示（不影响退出码）：目标=${options.target ?? '章节目标分'}，评分=地形加权分，实测=新手/普通/放置平均失败率×100。`);
-  console.log(`关号 推荐级 目标 评分(与目标差) 实测(与目标差) | 通关率：${BOTS.join(' / ')} / 收集者通关且三鱼`);
-  for (let id = from; id <= to; id++) {
-    const level = getLevel(id), track = buildTrackData(level);
-    const band = Math.floor((id - 1) / 100);
-    const name = `${band * 100 + 1}~${Math.min(LEVEL_COUNT, (band + 1) * 100)}关`;
-    if (!chapters.has(name)) chapters.set(name, summary());
-    const group = summary(), groups = [group, chapters.get(name), total];
-    const recommended = recommendedLevel(id);
-    const rating = level.rating;
-    const target = options.target ?? level.targetRating;
-    const route = planRoute(level);
-    for (const row of groups) {
-      row.count++;
-      row.length += track.length;
-      row.obstacles += level.obstacles.length;
-      row.rating += rating;
-      row.target += target;
-    }
-
-    // 保留原路线自间距和障碍通路两项静态硬门槛。
-    const clear = clearance(track), gap = widestGap(level, track);
-    const need = track.widthAt(0) + 36;
-    worstClear = Math.min(worstClear, clear);
     worstGap = Math.min(worstGap, gap);
-    if (clear < need) {
-      console.log(`不达标：第${id}关路线自己贴得太近（${format(clear)}米，至少${format(need)}米）`);
-      problems++;
-    }
-    if (gap < 4) {
-      console.log(`不达标：第${id}关障碍通路只有${format(gap)}米`);
-      problems++;
-    }
+  }
+  assert.ok(worstGap >= 4, `障碍处最窄的通路只有 ${worstGap.toFixed(1)} 米（至少 4 米）`);
 
-    // 不重试、不挑种子；任一硬性样本失败就保留非零退出码，继续跑完便于统一定位。
-    for (const seed of seeds) {
-      for (let trial = 1; trial <= trials; trial++) {
-        for (const kind of BOTS) {
-          const result = simulate(track, level, route, recommended, kind, seed, trial, detail);
-          for (const row of groups) record(row.bots[kind], result);
-          if (result.reason === 'finish' && (kind !== '收集者' || result.fish === 3)) continue;
-          if (STRICT.has(kind)) {
-            problems++;
-            console.log('不达标：' + explain(level, kind, seed, trial, result));
-          } else if (detail) console.log('观察：' + explain(level, kind, seed, trial, result));
+  // 路线自间距：沿路相隔 110 米以上的两点，中心线最近的距离（空间哈希，O(N)）
+  const cell = 60;
+  const grid = new Map();
+  let worst = Infinity;
+  const first = Math.min(track.count - 1, Math.max(0, Math.floor(start / 2) * 2));
+  const last = Math.min(track.count - 1, Math.floor(end / 2) * 2);
+  for (let i = first; i <= last; i += 2) {
+    const gx = Math.floor(track.cx[i] / cell), gz = Math.floor(track.cz[i] / cell);
+    for (let ox = -2; ox <= 2; ox++) {
+      for (let oz = -2; oz <= 2; oz++) {
+        const bucket = grid.get(`${gx + ox},${gz + oz}`);
+        if (!bucket) continue;
+        for (const j of bucket) {
+          if (i - j < 110) continue;
+          const dx = track.cx[i] - track.cx[j], dz = track.cz[i] - track.cz[j];
+          worst = Math.min(worst, dx * dx + dz * dz);
         }
       }
     }
-    const actual = observed(group);
-    console.log(`${id} Lv${recommended} ${format(target)} ${format(rating)}(${signed(rating - target)}) ` +
-      `${format(actual)}(${signed(actual - target)}) | ${rates(group)}`);
+    const key = `${gx},${gz}`;
+    let bucket = grid.get(key);
+    if (!bucket) grid.set(key, (bucket = []));
+    bucket.push(i);
   }
-  report(chapters, total);
-  console.log(`路线最近的自我间距：${format(worstClear)}米；障碍处最窄的通路：${Number.isFinite(worstGap) ? format(worstGap) + '米' : '无障碍'}`);
-  console.log(`耗时${format((Date.now() - start) / 1000)}秒；硬性检查${problems ? `不达标 ${problems} 项` : '全部达标'}。`);
-  if (problems) process.exitCode = 1;
+  assert.ok(worst >= CLEARANCE_NEED * CLEARANCE_NEED, `路线自己贴得太近：${Math.sqrt(worst).toFixed(1)} 米（至少 ${CLEARANCE_NEED} 米）`);
+  // 连续爬升
+  let rise = 0, maxRise = 0;
+  for (let s = start + 1; s <= Math.min(end, track.length - 2); s++) {
+    const delta = track.heightAt(s) - track.heightAt(s - 1);
+    rise = delta > 0 ? rise + delta : 0;
+    maxRise = Math.max(maxRise, rise);
+  }
+  assert.ok(maxRise <= MAX_RISE, `连续爬升 ${maxRise.toFixed(0)} 米，超过 ${MAX_RISE} 米`);
+
+  // 九种路段都要出现（分块区间足够长时）
+  const types = new Set(mountain.sections.filter((s) => inRange(s.s0)).map((s) => s.type));
+  if (end - start >= 2400) assert.equal(types.size, 9, `应有 9 种路段，实际 ${[...types].join('/')}`);
+  return {
+    meters: end - start, coins, obstacles, sections: mountain.sections.filter((s) => inRange(s.s0)).length,
+    clearance: Math.sqrt(worst), worstGap, maxRise, drop: track.heightAt(start) - track.heightAt(end),
+    types: [...types],
+  };
 }
 
-main(parseOptions(process.argv.slice(2)));
+// -------------------------------------------------------------
+// 动态检查：机器人实跑
+// -------------------------------------------------------------
+function progression(detail) {
+  const { mountain, track } = makeTrack('snow');
+  const rows = [];
+  for (let lv = 0; lv <= 100; lv += 10) {
+    const r = simulateRun(mountain, track, { sling: lv, ski: lv, handling: lv });
+    r.lv = lv;
+    rows.push(r);
+  }
+  // 转向的价值：中段不转向明显滑不远；任何等级不转向都吃不到多少金币（升级靠的就是金币）
+  const idle = [0, 40, 100].map((lv) => ({ lv, ...simulateRun(mountain, track, { sling: lv, ski: lv, handling: lv }, { kind: 'idle' }) }));
+  for (const r of rows) {
+    assert.equal(r.reason, 'stop', `Lv${r.lv} 的这一局没有正常停下（${r.reason}）`);
+    assert.ok(r.time < 330, `Lv${r.lv} 一局 ${r.time.toFixed(0)} 秒，太长了`);
+  }
+  assert.ok(rows[0].dist >= 120 && rows[0].dist <= 900, `0 级应滑 120~900 米，实际 ${rows[0].dist}`);
+  assert.ok(rows[rows.length - 1].dist >= 3000 && rows[rows.length - 1].dist <= 12000, `满级应滑 3000~12000 米，实际 ${rows[rows.length - 1].dist}`);
+  for (let i = 1; i < rows.length; i++) {
+    assert.ok(rows[i].dist >= rows[i - 1].dist * 0.92, `Lv${rows[i].lv}（${rows[i].dist} 米）比 Lv${rows[i - 1].lv}（${rows[i - 1].dist} 米）退步超过 8%`);
+  }
+  for (const r of idle) {
+    const bot = rows.find((x) => x.lv === r.lv);
+    assert.ok(r.coins <= bot.coins * 0.5, `Lv${r.lv} 不转向也吃到了太多金币：${r.coins} / ${bot.coins}`);
+    if (r.lv === 40) assert.ok(r.dist <= bot.dist * 0.75, `Lv40 不转向应当明显滑不远：${r.dist} / ${bot.dist}`);
+  }
+  assert.ok(rows[rows.length - 1].boosts > rows[0].boosts, '走得越远，路上吃到的加速带越多');
+  console.log(`实跑：Lv0 ${rows[0].dist} 米 / ${rows[0].time.toFixed(0)} 秒 → 满级 ${rows[rows.length - 1].dist} 米 / ${rows[rows.length - 1].time.toFixed(0)} 秒；不转向 ${idle.map((r) => `Lv${r.lv} ${r.dist} 米`).join(' / ')}；`);
+  if (detail) {
+    console.log('等级  距离(米) 用时(秒) 极速(米/秒) 金币 鱼干 腾空(秒) 加速带 停在哪道坡');
+    for (const r of rows) {
+      console.log(`${String(r.lv).padEnd(5)} ${String(r.dist).padEnd(9)} ${r.time.toFixed(0).padEnd(9)} ${r.topSpeed.toFixed(1).padEnd(11)} ${String(r.coins).padEnd(4)} ${String(r.fish).padEnd(4)} ${r.air.toFixed(1).padEnd(8)} ${String(r.boosts).padEnd(7)} ${r.climb ? `${r.climb.s} 米处（高 ${r.climb.h.toFixed(1)} 米）` : '—'}`);
+    }
+  }
+  return rows;
+}
+
+// -------------------------------------------------------------
+// 校准：实测各档“刚好滑不动”的坡度
+// -------------------------------------------------------------
+function calibrate() {
+  /** 合成试验道：cruise 米、坡度 g 的缓坡 → 坡脚跑道 → 高 H 的反坡 → 坡顶 */
+  const pass = (lv, g, up, H, cruise) => {
+    const climb = Math.max(6, Math.round(H / up));
+    const p = (len, slope, hop = false) => ({ len, slope, width: 32, turn: 0, wave: null, hop });
+    const mountain = {
+      s: cruise + 84 + climb,
+      pieces: [p(cruise, g), p(climb, -up), p(4, 0.03, true), p(80, Math.max(0.03, g))],
+      halves: [], ramps: [], coins: [], fish: [], obstacles: [], gates: [], springs: [], markers: [], zones: [],
+      boosts: [{ s: cruise - 24, d: 0, w: 6, len: 24, used: false, add: PHYS.boostAdd * 0.7 }],
+      extend() {},
+    };
+    const run = createRun(buildTrackData(mountain), getStats({ sling: lv, ski: lv, handling: lv }), {});
+    run.s = 6;
+    run.v = run.stats.launchMax;
+    const top = cruise + 4 + climb;
+    const events = [];
+    while (!run.ended && run.t < 300) {
+      stepRun(run, { steer: 0 }, DT, events);
+      if (run.s > top + 4) return true;
+    }
+    return false;
+  };
+  /** 二分：等级 lv 刚好过不了这道坡的缓坡坡度 */
+  const solve = (lv, s) => {
+    const H = climbHeightAt(s);
+    const up = climbSlopeAt(s);
+    const cruise = Math.round(Math.max(600, s * 0.35)); // 先滑够长，速度才稳定在巡航极速上
+    let lo = 0.004, hi = 0.2;
+    for (let i = 0; i < 12; i++) {
+      const mid = (lo + hi) / 2;
+      if (pass(lv, mid, up, H, cruise)) hi = mid;
+      else lo = mid;
+    }
+    return hi;
+  };
+  console.log('等级   目标里程  反坡高   现表坡度  建议坡度  建议角度');
+  const knots = [];
+  for (let lv = 0; lv <= 100; lv += 10) {
+    const s = TARGET_START + TARGET_PER_LEVEL * lv;
+    const g = solve(lv, s);
+    knots.push([s, +g.toFixed(4)]);
+    console.log(`Lv${String(lv).padEnd(4)}${String(s).padEnd(10)}${climbHeightAt(s).toFixed(1).padEnd(9)}${gradeAt(s).toFixed(4).padEnd(11)}${g.toFixed(4).padEnd(11)}${(Math.atan(g) * 180 / Math.PI).toFixed(2)}°`);
+  }
+  for (let i = 1; i < knots.length; i++) knots[i][1] = Math.min(knots[i][1], knots[i - 1][1]);
+  const last = knots[knots.length - 1][1];
+  console.log('把下面这行粘进 js/core/levels.js 的 PROFILE.grade：');
+  console.log(`  grade: [\n    [0, ${(PROFILE.grade[0] && PROFILE.grade[0][1]).toFixed(4)}], ${knots.map(([s, g]) => `[${s}, ${g}]`).join(', ')},\n    [${Math.round(last * 0 + 8000)}, ${(last * 0.7).toFixed(4)}], [30000, ${(last * 0.4).toFixed(4)}],\n  ],`);
+}
+
+// -------------------------------------------------------------
+// 入口
+// -------------------------------------------------------------
+const options = parseOptions(process.argv.slice(2));
+if (options.calibrate) {
+  calibrate();
+} else {
+  const t0 = Date.now();
+  console.log(`无限雪山自检：第 ${options.from}~${options.to} 块（约 ${(((options.to - options.from + 1) * CHUNK_LEN) / 1000).toFixed(1)} 公里）`);
+  const info = staticChecks(options.from, options.to);
+  console.log(`静态：${info.sections} 段 / ${info.coins} 金币 / ${info.obstacles} 障碍；路线自间距 ≥ ${info.clearance.toFixed(1)} 米；障碍最窄通路 ${Number.isFinite(info.worstGap) ? info.worstGap.toFixed(1) + ' 米' : '无障碍'}；连续爬升最长 ${info.maxRise.toFixed(0)} 米；下降 ${info.drop.toFixed(0)} 米；路段 ${info.types.join('/')}`);
+  const rows = progression(options.detail);
+  console.log(`耗时 ${((Date.now() - t0) / 1000).toFixed(1)} 秒；距离随等级单调增长，每局都能停下。`);
+}

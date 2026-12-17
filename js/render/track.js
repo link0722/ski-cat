@@ -1,23 +1,32 @@
 // =============================================================
-// track.js —— 根据关卡数据搭建 3D 场景（分块视锥剔除 + 程序化雪道纹理 + 增量同步）
-// 包括：128m 分块雪道地形、主题表面贴图、冰面/深雪覆盖层、加速带、合批跳台、
-//       旗门回转拱门、终点门、障碍物、金币、鱼干、生态树林、远山、夜间路灯等。
+// track.js —— 无限雪山的 3D 场景（按 128 米分块流式加载）
+// 山没有尽头，所以场景只保留“身边”的几块：身后 1 块、身前 4 块（雾最远三百多米，4 块 = 512 米）。
+// 每滑进新的一块就补建一块，滑出去的就整块释放；回到起点或切换雪场皮肤时原地重建。
+// 每一块里有：地形网格、冰面/深雪覆盖层、加速带、跳台、旗门与里程拱门、障碍物、金币、鱼干、
+// 路边树林、远山、夜间路灯、雪村小屋、弹跳垫、半管压边。
 // =============================================================
 import * as THREE from '../../vendor/three.module.min.js';
-import { SLING, PHYS, slingTier } from '../core/config.js';
+import { SLING, PHYS, MILESTONES, slingTier } from '../core/config.js';
 import { save } from '../core/storage.js';
+import { CHUNK_LEN, sliceRange } from '../core/levels.js';
 import { obstacleD } from '../core/physics.js';
-import { buildAdventure } from './adventure.js';
+import { buildScenery, createSceneryAssets, createSpray } from './adventure.js';
 import {
-  flatMat, InstancedSet, treeParts, rockParts, mountainParts, coinParts, createFish, createSnowman,
-  createSnowball, createSlingPosts, createFinishGate, boostTexture, moundParts, trackTexture,
-  flagParts, windsockParts,
+  flatMat, InstancedSet, treeParts, rockParts, moundParts, mountainParts, coinParts, createFish, createSnowman,
+  createSnowball, createSlingPosts, createMarkerGate, boostTexture, trackTexture, flagParts as flagPartsOf, windsockParts, textTexture,
 } from './models.js';
 
 /** 跳台最高点的高度（物理起跳也从这个高度开始） */
 export const RAMP_H = PHYS.rampHeight;
-/** 地形与树林空间分块长度（米），开启视锥剔除只渲染屏幕可见区块 */
-const CHUNK_LEN = 128;
+/** 身后保留的分块数：相机在身后约 10 米，商店预览时会回头看 */
+const BEHIND = 1;
+/** 身前保留的分块数 */
+const AHEAD = 4;
+/** 雪道表面的横向顶点数，加上两侧雪堤各 4 个 */
+const COLS = 9;
+const P = COLS + 8;
+/** 每 100 米一块里程牌 */
+const MARK_SMALL = 100;
 
 /** 简单的确定性随机数（用于装饰物摆放，保证每次一样） */
 function hash(n) {
@@ -25,241 +34,139 @@ function hash(n) {
   return x - Math.floor(x);
 }
 
-/** 路边的树长在地形带上的高度：离路边越远地势越高（和 profile() 里的雪堤断面一致） */
+/** 路边的树、屋子长在地形带上的高度：离路边越远地势越高（和 profile() 里的雪堤断面一致） */
 function bankHeight(off) {
   return off < 4 ? 1.4 : off < 12 ? 1.4 + ((off - 4) / 8) * 3.1 : 4.5 + ((off - 12) / 22) * 6.5;
 }
 
-export class World {
-  /**
-   * @param {THREE.Scene} scene 场景
-   * @param {object} level 关卡数据
-   * @param {import('../core/trackdata.js').TrackData} track 赛道数据
-   */
-  constructor(scene, level, track) {
-    this.scene = scene;
-    this.level = level;
-    this.track = track;
-    this.root = new THREE.Group();
-    this.night = !!level.chapter.night;
-    this.theme = level.chapter;
-    this.hasBanks = track.hasBanks;
-    this._v = new THREE.Vector3();
-    this._m = new THREE.Matrix4();
-    this._q = new THREE.Quaternion();
-    this._e = new THREE.Euler();
-    this._s = new THREE.Vector3();
-    this.knockAnim = new Map();
-    this._obsReady = false;
-    this._coinHidden = null;
-    this._lastCoinRange = [-1, -1];
-    this.build();
-    scene.add(this.root);
-  }
+const TAU = Math.PI * 2;
 
-  /** 搭建整关场景 */
-  build() {
+/** 一块 128 米的场景：建好后自己负责每帧同步和释放 */
+class ChunkView {
+  /**
+   * @param {World} world
+   * @param {number} ci 分块序号
+   */
+  constructor(world, ci) {
+    this.world = world;
+    this.ci = ci;
+    this.track = world.track;
+    this.s0 = ci * CHUNK_LEN;
+    this.s1 = this.s0 + CHUNK_LEN;
+    this.track.ensure(this.s1 + 2);
+    this.body = new THREE.Group();
+    this.awake = false;
+    this.knock = new Map();
     this.buildTerrain();
     this.buildZones();
     this.buildBoosts();
     this.buildRamps();
+    this.buildMarkers();
+    this.buildGates();
     this.buildObstacles();
-    this.buildCoins();
-    this.buildGatesAndFlags();
+    this.buildPickups();
     this.buildDecor();
-    // 终点门
-    const gate = createFinishGate(this.track.widthAt(this.level.finishS));
-    this.placeOnTrack(gate, this.level.finishS, 0, 0);
-    this.root.add(gate);
-    // 弹弓木桩（样式随弹弓升级等级变化）
-    this.slingSpan = 6.4;
-    this.setSlingTier(slingTier(save.upgrades.sling));
+    buildScenery(this, world);
+    this.spray = createSpray(this, world);
+    world.root.add(this.body);
   }
 
-  /**
-   * 更换弹弓外观（升级弹弓后立刻换成新样式）
-   * @param {object} tier config.SLING_TIERS 的一项
-   */
-  setSlingTier(tier) {
-    if (this.slingPosts) {
-      this.root.remove(this.slingPosts);
-      this.slingPosts.traverse((o) => o.geometry && o.geometry.dispose());
-    }
-    this.slingTier = tier;
-    this.slingPosts = createSlingPosts(this.slingSpan, tier);
-    this.placeOnTrack(this.slingPosts, SLING.startS, 0, 0);
-    this.root.add(this.slingPosts);
-  }
-
-  /** 把物体放到赛道的 (s, d, h) 位置，并朝向赛道前进方向 */
-  placeOnTrack(obj, s, d, h) {
-    this.track.toWorld(s, d, h + this.track.bankAt(s, d), obj.position);
-    obj.rotation.y = -this.track.headingAt(s);
-  }
-
-  /**
-   * 计算某个采样点的横截面（从左到右的若干个点）
-   * @param {number} i 采样下标
-   * @returns {Array<[number, number, number]>} [横向d, 高度h, 颜色类型]
-   */
-  profile(i, gap = this.track.gap[i] === 1) {
+  /** 某个采样点的横断面：中间 9 个点在雪道表面上，两侧各 4 个点描述逐渐抬高的雪堤 */
+  profile(i) {
     const tr = this.track;
     const half = tr.wd[i] * 0.5;
-    const cliff = tr.edge[i] === 1;
     const n = (k) => hash(i * 13 + k) - 0.5;
-    let pts;
-    if (cliff) {
-      pts = [
-        [-(half + 34), -38 + n(1) * 4, 2], [-(half + 10), -36 + n(2) * 3, 2], [-(half + 2.2), -24 + n(3) * 3, 2], [-(half + 0.5), -0.6, 2],
-        [-half, 0, 1], [-half * 0.5, 0, 0], [0, 0, 0], [half * 0.5, 0, 0], [half, 0, 1],
-        [half + 0.5, -0.6, 2], [half + 2.2, -24 + n(4) * 3, 2], [half + 10, -36 + n(5) * 3, 2], [half + 34, -38 + n(6) * 4, 2],
-      ];
-    } else {
-      pts = [
-        [-(half + 34), 11 + n(1) * 5, 1], [-(half + 12), 4.5 + n(2) * 2, 1], [-(half + 4), 1.5 + n(3) * 0.6, 1], [-(half + 1.2), 0.4, 1],
-        [-half, 0, 0], [-half * 0.5, 0, 0], [0, 0, 0], [half * 0.5, 0, 0], [half, 0, 0],
-        [half + 1.2, 0.4, 1], [half + 4, 1.5 + n(4) * 0.6, 1], [half + 12, 4.5 + n(5) * 2, 1], [half + 34, 11 + n(6) * 5, 1],
-      ];
-    }
-    if (this.hasBanks) {
-      const surface = [];
-      for (let column = -8; column <= 8; column++) surface.push([(half * column) / 8, 0, 0]);
-      pts.splice(4, 5, ...surface);
-    }
-    const right = pts.length - 5;
-    if (gap) {
-      pts[3] = [-half - 0.55, -0.85, 2];
-      pts[right + 1] = [half + 0.55, -0.85, 2];
-      for (let column = 4; column <= right; column++) pts[column] = [pts[column][0], -34 + n(10 + column) * 2, 3];
-    } else if (this.hasBanks || tr.hasCamber) {
-      for (let k = 0; k < pts.length; k++) {
-        const point = pts[k];
-        const lift = tr.bankAt(i, Math.max(-half, Math.min(half, point[0])));
-        if (lift > 0) point[1] += lift;
+    const pts = [
+      [-(half + 34), 11 + n(1) * 5, 1], [-(half + 12), 4.5 + n(2) * 2, 1], [-(half + 4), 1.5 + n(3) * 0.6, 1], [-(half + 1.2), 0.4, 1],
+    ];
+    for (let k = 0; k < COLS; k++) pts.push([-half + (2 * half * k) / (COLS - 1), 0, 0]);
+    pts.push([half + 1.2, 0.4, 1], [half + 4, 1.5 + n(4) * 0.6, 1], [half + 12, 4.5 + n(5) * 2, 1], [half + 34, 11 + n(6) * 5, 1]);
+    if (tr.hasBanks || tr.hasCamber) {
+      for (const p of pts) {
+        const lift = tr.bankAt(i, p[0] < -half ? -half : p[0] > half ? half : p[0]);
+        if (lift > 0) p[1] += lift;
       }
     }
     return pts;
   }
 
-  /** 生成 128m 分块雪道地形网格（含程序化主题雪道贴图 + 烘焙阴影 + 视锥剔除） */
+  /** 这一块的地形网格（每 2 米一行；首尾两行和相邻分块重合，接缝处不会裂开） */
   buildTerrain() {
     const tr = this.track;
+    const world = this.world;
+    const theme = world.theme;
     const rows = [];
-    for (let index = 0; index < tr.n; index++) {
-      const gap = tr.gap[index] === 1;
-      if (index && tr.gap[index] !== tr.gap[index - 1]) {
-        rows.push([index, !gap], [index, gap]);
-      } else if (index % 2 === 0 || index === tr.n - 1 || (this.hasBanks && tr.bankAt(index, tr.wd[index]))) {
-        rows.push([index, gap]);
-      }
-    }
-    const P = this.hasBanks ? 25 : 13;
-    const theme = this.level.chapter;
+    for (let i = this.s0; i < this.s1; i += 2) rows.push(i);
+    rows.push(this.s1);
+    const count = rows.length;
     const cSnow = new THREE.Color(theme.snow);
-    const cBank = new THREE.Color(this.night ? 0xb3c3e0 : 0xffffff);
-    const cRock = new THREE.Color(theme.rock ?? (this.night ? 0x3c4660 : 0x647797));
-    const cDeep = new THREE.Color(this.night ? 0x08122d : 0x143361);
-    const pipeTint = new THREE.Color(theme.card?.[0] ?? theme.sky);
-    const shadow = new THREE.Color(this.night ? 0x495880 : 0x7594c2);
+    const cBank = new THREE.Color(world.night ? 0xb3c3e0 : 0xffffff);
     const tmp = new THREE.Color();
-
-    // 共享带主题雪道纹理的材质（不销毁缓存贴图）
-    const tex = trackTexture(theme.trackTex || 'corduroy');
-    const terrainMat = new THREE.MeshLambertMaterial({
-      map: tex,
-      vertexColors: true,
-      flatShading: true,
-    });
-    terrainMat.userData.sharedMap = true;
-
-    // 按 CHUNK_LEN 分块生成独立 Mesh，GPU 可对视野外路段执行完整视锥剔除
-    let startR = 0;
-    while (startR < rows.length - 1) {
-      const startS = rows[startR][0];
-      let endR = startR + 1;
-      while (endR < rows.length - 1 && rows[endR][0] - startS < CHUNK_LEN) endR++;
-      const countR = endR - startR + 1;
-      const pos = new Float32Array(countR * P * 3);
-      const col = new Float32Array(countR * P * 3);
-      const uv = new Float32Array(countR * P * 2);
-
-      for (let localR = 0; localR < countR; localR++) {
-        const [i, gap] = rows[startR + localR];
-        const pts = this.profile(i, gap);
-        const half = tr.wd[i] * 0.5;
-        const cover = this.level.structures?.find((deck) => i >= deck.s0 && i <= deck.s1 && deck.h > 0.5);
-        const darkness = cover ? Math.min(1, (i - cover.s0) / 4, (cover.s1 - i) / 4) : 0;
-        for (let c = 0; c < P; c++) {
-          const [d, h, type] = pts[c];
-          const k3 = (localR * P + c) * 3;
-          const k2 = (localR * P + c) * 2;
-          tr.toWorld(i, d, h, this._v);
-          pos[k3] = this._v.x;
-          pos[k3 + 1] = this._v.y;
-          pos[k3 + 2] = this._v.z;
-          uv[k2] = (d / Math.max(4, half)) * 1.6;
-          uv[k2 + 1] = i / 6.5;
-
-          tmp.copy(type === 0 ? cSnow : type === 1 ? cBank : type === 2 ? cRock : cDeep);
-          if (type === 0 && h > 0.35) tmp.lerp(pipeTint, Math.min(0.42, h * 0.11));
-          if (cover && type === 0) {
-            const inside = cover.w * 0.5 - Math.abs(d - cover.d);
-            const strength = cover.type === 'tunnel' ? 0.83 : 0.36;
-            tmp.lerp(shadow, darkness * strength * Math.max(0, Math.min(1, (inside + 1) / 1.5)));
-          }
-          const shade = 0.94 + hash(i * 7 + c) * 0.08;
-          col[k3] = tmp.r * shade;
-          col[k3 + 1] = tmp.g * shade;
-          col[k3 + 2] = tmp.b * shade;
-        }
+    const pos = new Float32Array(count * P * 3);
+    const col = new Float32Array(count * P * 3);
+    const uv = new Float32Array(count * P * 2);
+    for (let r = 0; r < count; r++) {
+      const i = rows[r];
+      const pts = this.profile(i);
+      const half = tr.wd[i] * 0.5;
+      for (let c = 0; c < P; c++) {
+        const [d, h, type] = pts[c];
+        const k3 = (r * P + c) * 3;
+        const k2 = (r * P + c) * 2;
+        tr.toWorld(i, d, h, world._v);
+        pos[k3] = world._v.x;
+        pos[k3 + 1] = world._v.y;
+        pos[k3 + 2] = world._v.z;
+        uv[k2] = (d / Math.max(4, half)) * 1.6;
+        uv[k2 + 1] = i / 6.5;
+        tmp.copy(type === 0 ? cSnow : cBank);
+        if (type === 0 && h > 0.35) tmp.lerp(world.pipeTint, Math.min(0.42, h * 0.11));
+        const shade = 0.94 + hash(i * 7 + c) * 0.08;
+        col[k3] = tmp.r * shade;
+        col[k3 + 1] = tmp.g * shade;
+        col[k3 + 2] = tmp.b * shade;
       }
-
-      const idx = new Uint32Array((countR - 1) * (P - 1) * 6);
-      let p = 0;
-      for (let r = 0; r < countR - 1; r++) {
-        for (let c = 0; c < P - 1; c++) {
-          const a = r * P + c, b = a + 1, d = a + P, e = d + 1;
-          idx[p++] = a; idx[p++] = b; idx[p++] = d;
-          idx[p++] = b; idx[p++] = e; idx[p++] = d;
-        }
-      }
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
-      geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-      geo.setIndex(new THREE.BufferAttribute(idx, 1));
-      geo.computeVertexNormals();
-      geo.computeBoundingSphere();
-      const mesh = new THREE.Mesh(geo, terrainMat);
-      mesh.frustumCulled = true;
-      this.root.add(mesh);
-
-      startR = endR;
     }
+    const idx = new Uint32Array((count - 1) * (P - 1) * 6);
+    let p = 0;
+    for (let r = 0; r < count - 1; r++) {
+      for (let c = 0; c < P - 1; c++) {
+        const a = r * P + c, b = a + 1, d = a + P, e = d + 1;
+        idx[p++] = a; idx[p++] = b; idx[p++] = d;
+        idx[p++] = b; idx[p++] = e; idx[p++] = d;
+      }
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geo.setIndex(new THREE.BufferAttribute(idx, 1));
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    this.body.add(new THREE.Mesh(geo, world.assets.terrain));
   }
 
-  /** 生成一条贴着赛道的带状网格（用于冰面、深雪、加速带等覆盖层） */
-  ribbon(s0, s1, d0, d1, lift, bump = null, cols = 1) {
+  /** 生成一条贴着雪道的带状网格（冰面、深雪、加速带），只画落在本块范围内的那一段 */
+  ribbon(from, to, d0, d1, lift, bump = null) {
     const tr = this.track;
-    const step = 1;
-    if (this.hasBanks) cols = Math.max(cols, Math.min(16, Math.ceil(d1 - d0)));
-    const rows = Math.max(1, Math.ceil((s1 - s0) / step));
+    const steps = Math.max(1, Math.ceil(to - from));
+    const cols = Math.max(1, Math.min(14, Math.ceil((d1 - d0) / 2)));
     const pos = [];
     const uv = [];
-    for (let r = 0; r <= rows; r++) {
-      const s = s0 + ((s1 - s0) * r) / rows;
+    for (let r = 0; r <= steps; r++) {
+      const s = from + ((to - from) * r) / steps;
       const half = tr.widthAt(s) * 0.5 + 0.8;
       const a = Math.max(d0, -half), b = Math.min(d1, half);
       for (let c = 0; c <= cols; c++) {
         const d = a + ((b - a) * c) / cols;
-        const edge = c === 0 || c === cols || r === 0 || r === rows;
-        tr.toWorld(s, d, tr.bankAt(s, d) + lift + (bump && !edge ? bump(s, d) : 0), this._v);
-        pos.push(this._v.x, this._v.y, this._v.z);
-        uv.push(c / cols, (s - s0) / 4);
+        const edge = c === 0 || c === cols || r === 0 || r === steps;
+        tr.toWorld(s, d, tr.bankAt(s, d) + lift + (bump && !edge ? bump(s, d) : 0), this.world._v);
+        pos.push(this.world._v.x, this.world._v.y, this.world._v.z);
+        uv.push(c / cols, (s - from) / 4);
       }
     }
     const idx = [];
-    for (let r = 0; r < rows; r++) {
+    for (let r = 0; r < steps; r++) {
       for (let c = 0; c < cols; c++) {
         const a = r * (cols + 1) + c, b = a + 1, d = a + cols + 1, e = d + 1;
         idx.push(a, b, d, b, e, d);
@@ -270,95 +177,82 @@ export class World {
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
     geo.setIndex(idx);
     geo.computeVertexNormals();
+    geo.computeBoundingSphere();
     return geo;
   }
 
-  /** 冰面、深雪、侧风区域的视觉表现（风向袋全量实例化，仅 2 Draw Call） */
+  /** 冰面、深雪、侧风区域的视觉表现（风向袋实例化） */
   buildZones() {
-    const iceMat = new THREE.MeshPhongMaterial({
-      color: this.night ? 0x5f8fc0 : 0x9fe0ff, shininess: 120, specular: 0xffffff, transparent: true, opacity: 0.84,
-    });
-    const deepMat = flatMat(this.night ? 0xdde6f7 : 0xffffff);
+    const world = this.world;
     const socks = [];
-    for (const z of this.level.zones) {
+    for (const z of this.world.mountain.zones) {
+      if (z.s1 <= this.s0 || z.s0 >= this.s1) continue;
+      const from = Math.max(z.s0, this.s0), to = Math.min(z.s1, this.s1);
       if (z.type === 'ice') {
-        this.root.add(new THREE.Mesh(this.ribbon(z.s0, z.s1, z.d0, z.d1, 0.03), iceMat));
+        this.body.add(new THREE.Mesh(this.ribbon(from, to, z.d0, z.d1, 0.03), world.assets.ice));
       } else if (z.type === 'deep') {
         const bump = (s, d) => 0.15 + hash(Math.round(s * 3) * 31 + Math.round(d * 3)) * 0.4;
-        const cols = Math.max(2, Math.round((z.d1 - z.d0) / 1.2));
-        this.root.add(new THREE.Mesh(this.ribbon(z.s0, z.s1, z.d0, z.d1, 0.05, bump, cols), deepMat));
-      } else if (z.type === 'wind') {
-        for (let s = z.s0; s < z.s1; s += 36) {
-          socks.push([s, -1, Math.sign(z.strength)], [s + 18, 1, Math.sign(z.strength)]);
+        this.body.add(new THREE.Mesh(this.ribbon(from, to, z.d0, z.d1, 0.05, bump), world.assets.deep));
+      } else {
+        for (let s = from; s < to; s += 36) {
+          socks.push([Math.max(s, this.s0), -1, Math.sign(z.strength)], [Math.min(s + 18, this.s1), 1, Math.sign(z.strength)]);
         }
       }
     }
     if (socks.length) {
-      const wset = new InstancedSet(windsockParts(), socks.length);
-      for (let k = 0; k < socks.length; k++) {
-        const [s, side, dir] = socks[k];
-        if (s > this.track.length - 4) {
-          this._s.setScalar(0.0001);
-          this._m.compose(this._v.set(0, -999, 0), this._q.identity(), this._s);
-          wset.set(k, this._m);
-          continue;
-        }
-        const half = this.track.widthAt(s) * 0.5;
-        const off = side * (half + 1.5);
-        this.track.toWorld(s, off, 0.3 + this.track.bankAt(s, off), this._v);
-        const yaw = -this.track.headingAt(s) + (dir < 0 ? Math.PI : 0);
-        this._q.setFromEuler(this._e.set(0, yaw, 0));
-        this._s.setScalar(1);
-        this._m.compose(this._v, this._q, this._s);
-        wset.set(k, this._m);
-      }
+      const wset = new InstancedSet(world.assets.windsock, socks.length);
+      socks.forEach(([s, side], k) => {
+        const off = side * (this.track.widthAt(s) * 0.5 + 1.5);
+        this.place(wset, k, s, off, 0.3, 1, world);
+      });
       wset.commit();
-      this.root.add(wset.group);
+      this.body.add(wset.group);
     }
   }
 
-  /** 加速带 */
+  /** 在赛道位置放一个实例 */
+  place(set, slot, s, d, lift, scale, world) {
+    this.track.toWorld(s, d, this.track.bankAt(s, d) + lift, world._v);
+    world._q.setFromEuler(world._e.set(0, -this.track.headingAt(s), 0));
+    world._s.setScalar(scale);
+    world._m.compose(world._v, world._q, world._s);
+    set.set(slot, world._m);
+  }
+
+  /** 加速带（含坡脚 24 米的加速跑道） */
   buildBoosts() {
-    if (!this.level.boosts.length) return;
-    const tex = boostTexture();
-    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-    this.boostTex = tex;
-    const mat = new THREE.MeshBasicMaterial({ map: tex });
-    for (const b of this.level.boosts) {
-      const geo = this.ribbon(b.s, b.s + b.len, b.d - b.w * 0.5, b.d + b.w * 0.5, 0.06);
-      this.root.add(new THREE.Mesh(geo, mat));
+    const world = this.world;
+    for (const b of sliceRange(this.world.mountain.boosts, this.s0 - 24, this.s1)) {
+      if (b.s + b.len <= this.s0 || b.s >= this.s1) continue;
+      const from = Math.max(b.s, this.s0), to = Math.min(b.s + b.len, this.s1);
+      const geo = this.ribbon(from, to, b.d - b.w * 0.5, b.d + b.w * 0.5, 0.06);
+      this.body.add(new THREE.Mesh(geo, world.assets.boost));
     }
   }
 
-  /** 跳台合批：将整关所有跳台合并为 2 个 Mesh（顶面 + 橙色警示侧面） */
+  /** 跳台：顶面 + 橙色侧面 */
   buildRamps() {
-    if (!this.level.ramps.length) return;
-    const topMat = flatMat(this.night ? 0xc7d6f0 : 0xeaf6ff);
-    const sideMat = flatMat(0xff7043);
-    const topPos = [], topIdx = [];
-    const sidePos = [], sideIdx = [];
-    const P = (s, d, h) => {
-      this.track.toWorld(s, d, h + this.track.bankAt(s, d), this._v);
-      return [this._v.x, this._v.y, this._v.z];
+    const world = this.world;
+    const ramps = this.world.mountain.ramps.filter((r) => r.s < this.s1 && r.s + r.len > this.s0);
+    if (!ramps.length) return;
+    const tr = this.track;
+    const topPos = [], topIdx = [], sidePos = [], sideIdx = [];
+    const P3 = (s, d, h) => {
+      tr.toWorld(s, d, h + tr.bankAt(s, d), world._v);
+      return [world._v.x, world._v.y, world._v.z];
     };
     const addQuad = (p1, p2, p3, p4) => {
       const base = sidePos.length / 3;
       sidePos.push(...p1, ...p2, ...p3, ...p4);
       sideIdx.push(base, base + 1, base + 2, base, base + 2, base + 3, base, base + 2, base + 1, base, base + 3, base + 2);
     };
-
-    for (const r of this.level.ramps) {
+    for (const r of ramps) {
       const N = 8;
       const baseTop = topPos.length / 3;
       for (let k = 0; k <= N; k++) {
         const t = k / N;
         const s = r.s + r.len * t;
-        const h = RAMP_H * t;
-        for (const sd of [-1, 1]) {
-          const offset = r.d + sd * r.w * 0.5;
-          this.track.toWorld(s, offset, h + this.track.bankAt(s, offset), this._v);
-          topPos.push(this._v.x, this._v.y, this._v.z);
-        }
+        for (const sd of [-1, 1]) topPos.push(...P3(s, r.d + sd * r.w * 0.5, RAMP_H * t));
       }
       for (let k = 0; k < N; k++) {
         const a = baseTop + k * 2, b = a + 1, c = a + 2, d = a + 3;
@@ -369,381 +263,295 @@ export class World {
         const hA = (RAMP_H * k) / N, hB = (RAMP_H * (k + 1)) / N;
         for (const sd of [-1, 1]) {
           const d = r.d + sd * r.w * 0.5;
-          addQuad(P(sA, d, 0), P(sB, d, 0), P(sB, d, hB), P(sA, d, hA));
+          addQuad(P3(sA, d, 0), P3(sB, d, 0), P3(sB, d, hB), P3(sA, d, hA));
         }
       }
       const sE = r.s + r.len;
-      addQuad(P(sE, r.d - r.w * 0.5, 0), P(sE, r.d + r.w * 0.5, 0), P(sE, r.d + r.w * 0.5, RAMP_H), P(sE, r.d - r.w * 0.5, RAMP_H));
+      addQuad(P3(sE, r.d - r.w * 0.5, 0), P3(sE, r.d + r.w * 0.5, 0), P3(sE, r.d + r.w * 0.5, RAMP_H), P3(sE, r.d - r.w * 0.5, RAMP_H));
     }
-
     const tg = new THREE.BufferGeometry();
     tg.setAttribute('position', new THREE.Float32BufferAttribute(topPos, 3));
     tg.setIndex(topIdx);
     tg.computeVertexNormals();
-    this.root.add(new THREE.Mesh(tg, topMat));
-
+    this.body.add(new THREE.Mesh(tg, world.assets.rampTop));
     const sg = new THREE.BufferGeometry();
     sg.setAttribute('position', new THREE.Float32BufferAttribute(sidePos, 3));
     sg.setIndex(sideIdx);
     sg.computeVertexNormals();
-    this.root.add(new THREE.Mesh(sg, sideMat));
+    this.body.add(new THREE.Mesh(sg, world.assets.rampSide));
   }
 
-  /** 某位置的跳台视觉高度 */
-  rampOffset(s, d) {
-    return this.track.rampHeightAt(s, d);
-  }
-
-  /** 旗门回转与小旗（按红/蓝两色 InstancedSet 合批 + 顶部指引横带） */
-  buildGatesAndFlags() {
-    const flags = this.level.flags || [];
-    const byColor = new Map();
-    for (const f of flags) {
-      let arr = byColor.get(f.color);
-      if (!arr) {
-        arr = [];
-        byColor.set(f.color, arr);
+  /** 里程牌与拱门：每 100 米路边一块牌子，每 500 米横跨雪道一道拱门，里程碑换成金色 */
+  buildMarkers() {
+    const world = this.world;
+    const tr = this.track;
+    for (const m of sliceRange(this.world.mountain.markers, this.s0, this.s1)) {
+      if (m.big) {
+        const gold = MILESTONES.some((x) => x.at === m.s);
+        const gate = createMarkerGate(tr.widthAt(m.s), `${m.s} 米`, gold ? 0xffb300 : 0x1e88e5, gold ? '#e0a000' : '#1e88e5');
+        world.placeOnTrack(gate, m.s, 0, 0);
+        this.body.add(gate);
+      } else {
+        const half = tr.widthAt(m.s) * 0.5;
+        const off = (Math.floor(m.s / MARK_SMALL) % 2 ? 1 : -1) * (half + 1.8);
+        const sign = new THREE.Group();
+        sign.add(
+          new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 1.5, 6), flatMat(0x90a4ae)).translateY(0.75),
+          new THREE.Mesh(
+            new THREE.BoxGeometry(1.5, 0.72, 0.08),
+            [flatMat(0xffffff), flatMat(0xffffff), flatMat(0xffffff), flatMat(0xffffff),
+              new THREE.MeshBasicMaterial({ map: textTexture(String(m.s), 128, 64, '#ffffff', '#1b4a80') }),
+              new THREE.MeshBasicMaterial({ map: textTexture(String(m.s), 128, 64, '#ffffff', '#1b4a80') })]
+          ).translateY(1.5)
+        );
+        world.placeOnTrack(sign, m.s, off, 0);
+        this.body.add(sign);
       }
+    }
+  }
+
+  /** 旗门回转与小旗 */
+  buildGates() {
+    const world = this.world;
+    const tr = this.track;
+    this.gateRibbons = [];
+    this.gates = sliceRange(this.world.mountain.gates, this.s0, this.s1);
+    for (let i = 0; i < this.gates.length; i++) {
+      const mesh = new THREE.Mesh(
+        new THREE.PlaneGeometry(this.gates[i].w, 0.32),
+        new THREE.MeshBasicMaterial({ color: this.gates[i].color, transparent: true, opacity: 0.48, side: THREE.DoubleSide, depthWrite: false })
+      );
+      world.placeOnTrack(mesh, this.gates[i].s, this.gates[i].d, 1.55);
+      this.body.add(mesh);
+      this.gateRibbons.push({ gate: this.gates[i], mesh });
+    }
+    const byColor = new Map();
+    for (const f of sliceRange(this.world.mountain.flags, this.s0 - 1, this.s1)) {
+      if (f.s < this.s0 || f.s >= this.s1) continue;
+      let arr = byColor.get(f.color);
+      if (!arr) byColor.set(f.color, (arr = []));
       arr.push(f);
     }
     for (const [color, list] of byColor) {
-      const fset = new InstancedSet(flagParts(color), list.length);
-      for (let k = 0; k < list.length; k++) {
-        const f = list[k];
-        this.track.toWorld(f.s, f.d, this.track.bankAt(f.s, f.d), this._v);
-        this._q.setFromEuler(this._e.set(0, -this.track.headingAt(f.s), 0));
-        this._s.setScalar(1);
-        this._m.compose(this._v, this._q, this._s);
-        fset.set(k, this._m);
-      }
-      fset.commit();
-      this.root.add(fset.group);
-    }
-
-    // 回转门顶部发光引导丝带，便于高速提前读线
-    this.gateRibbons = [];
-    const gates = this.level.gates || [];
-    for (let i = 0; i < gates.length; i++) {
-      const g = gates[i];
-      const geo = new THREE.PlaneGeometry(g.w, 0.32);
-      const mat = new THREE.MeshBasicMaterial({
-        color: g.color, transparent: true, opacity: 0.48, side: THREE.DoubleSide, depthWrite: false,
+      const fset = new InstancedSet(world.flagParts(color), list.length);
+      list.forEach((f, k) => {
+        this.track.toWorld(f.s, f.d, this.track.bankAt(f.s, f.d), world._v);
+        world._q.setFromEuler(world._e.set(0, -this.track.headingAt(f.s), 0));
+        world._s.setScalar(1);
+        world._m.compose(world._v, world._q, world._s);
+        fset.set(k, world._m);
       });
-      const mesh = new THREE.Mesh(geo, mat);
-      this.placeOnTrack(mesh, g.s, g.d, 1.55);
-      this.root.add(mesh);
-      this.gateRibbons.push({ gateIdx: i, mesh, passed: false });
+      fset.commit();
+      for (const p of fset.parts) {
+        p.im.computeBoundingSphere();
+        p.im.frustumCulled = true;
+      }
+      this.body.add(fset.group);
     }
   }
 
-  /** 障碍物：静态树/石头/雪包在建关时一次性上传，运行时仅更新被撞倒的障碍 */
+  /** 障碍物：树/石头/雪包按种类合批；雪人、滚雪球是单独的网格，每帧动 */
   buildObstacles() {
-    const obs = this.level.obstacles;
-    this.treeIdx = [];
-    this.rockIdx = [];
-    this.moundIdx = [];
-    this.staticLookup = new Map(); // obsIndex -> { set, slot, isTree }
-    obs.forEach((o, i) => {
-      if (o.type === 'tree') this.treeIdx.push(i);
-      else if (o.type === 'rock') this.rockIdx.push(i);
-      else if (o.type === 'mound') this.moundIdx.push(i);
-    });
-    this.trees = new InstancedSet(treeParts(this.theme), this.treeIdx.length);
-    this.rocks = new InstancedSet(rockParts(this.theme), this.rockIdx.length);
-    this.mounds = new InstancedSet(moundParts(this.theme), this.moundIdx.length);
-    this.root.add(this.trees.group, this.rocks.group, this.mounds.group);
-    this.movers = [];
-    obs.forEach((o, i) => {
-      if (o.type === 'snowman' || o.type === 'snowball') {
-        const obj = o.type === 'snowman' ? createSnowman() : createSnowball();
-        this.root.add(obj);
-        this.movers.push({ i, obj, s: o.s });
-      }
-    });
-    // 建立索引（注意 physics.createRun 会按 s 排序 obstacles，sync 首次按 run.obstacles 对齐）
-    this._obsReady = false;
-  }
-
-  /** 一次性初始化静态障碍矩阵 */
-  _initStaticObstacles(run) {
-    this.treeIdx = [];
-    this.rockIdx = [];
-    this.moundIdx = [];
-    this.moverMap = [];
-    let moverSlot = 0;
-    for (let i = 0; i < run.obstacles.length; i++) {
-      const o = run.obstacles[i];
-      if (o.type === 'tree') this.treeIdx.push(i);
-      else if (o.type === 'rock') this.rockIdx.push(i);
-      else if (o.type === 'mound') this.moundIdx.push(i);
-      else if (o.type === 'snowman' || o.type === 'snowball') {
-        if (this.movers[moverSlot]) {
-          this.moverMap.push({ i, obj: this.movers[moverSlot].obj, s: o.s });
-          moverSlot++;
-        }
-      }
-    }
-    const initSet = (set, list) => {
-      for (let k = 0; k < list.length; k++) {
-        const oi = list[k];
-        const o = run.obstacles[oi];
-        this.track.toWorld(o.s, o.d, this.track.bankAt(o.s, o.d), this._v);
-        this._q.setFromEuler(this._e.set(0, -this.track.headingAt(o.s) + oi, 0));
-        this._s.setScalar(o.size);
-        this._m.compose(this._v, this._q, this._s);
-        set.set(k, this._m);
-      }
-      if (list.length) set.commit();
-    };
-    initSet(this.trees, this.treeIdx);
-    initSet(this.rocks, this.rockIdx);
-    initSet(this.mounds, this.moundIdx);
-    this._obsReady = true;
-  }
-
-  /** 重置局内静态障碍与门丝带状态（重开本关时调用） */
-  resetVisuals() {
-    this.knockAnim.clear();
-    this._obsReady = false;
-    this._lastCoinRange = [-1, -1];
-    if (this._coinHidden) this._coinHidden.fill(0);
-    for (const r of this.gateRibbons) {
-      r.passed = false;
-      r.mesh.visible = true;
-      r.mesh.material.opacity = 0.48;
-    }
-  }
-
-  /** 金币（实例化）和鱼干 */
-  buildCoins() {
-    this.coinSet = new InstancedSet(coinParts(), this.level.coins.length);
-    this.root.add(this.coinSet.group);
-    this._coinHidden = new Uint8Array(this.level.coins.length);
-    // 先将所有金币隐藏到视界外，进入可视窗口再增量更新
-    this._s.setScalar(0.0001);
-    this._m.compose(this._v.set(0, -999, 0), this._q.identity(), this._s);
-    for (let k = 0; k < this.level.coins.length; k++) this.coinSet.set(k, this._m);
-    this.coinSet.commit();
-
-    this.fishObjs = this.level.fish.map(() => {
-      const f = createFish();
-      this.root.add(f);
-      return f;
-    });
-  }
-
-  /** 装饰：按空间分块实例化生态树林、远山、悬崖警示杆、夜间路灯 */
-  buildDecor() {
+    const world = this.world;
     const tr = this.track;
-    const clear = (x, z, s, pad) => {
-      for (let i = 0; i < tr.n; i += 4) {
-        if (Math.abs(i - s) < 110) continue;
-        const dx = tr.cx[i] - x, dz = tr.cz[i] - z;
-        const r = tr.wd[i] * 0.5 + pad;
-        if (dx * dx + dz * dz < r * r) return false;
-      }
-      return true;
-    };
-
-    const { cabins, sync } = buildAdventure(this, clear, bankHeight);
-    this.syncAdventure = sync;
-
-    // —— 两侧生态树林（按 180m 空间分块以启用视锥剔除） ——
-    const spots = [];
-    for (let s = 4; s < tr.length; s += 4.8) {
-      const i = Math.floor(s);
-      const half = tr.wd[i] * 0.5;
-      for (const side of [-1, 1]) {
-        if (hash(s * 3 + side) < 0.36) continue;
-        const off = 3.5 + hash(s * 5 + side * 7) * 26;
-        const h = tr.edge[i] === 1 ? -36 : bankHeight(off);
-        spots.push({ s, d: side * (half + off), h: h - 0.2, sc: 0.8 + hash(s * 11 + side) * 0.9 });
-      }
-    }
-    for (const t of this.level.trees || []) {
-      spots.push({ s: t.s, d: t.d, h: bankHeight(Math.abs(t.d) - tr.widthAt(t.s) * 0.5) - 0.2, sc: t.size });
-    }
-    const treeChunks = new Map();
-    for (const t of spots) {
-      if (tr.isGap(t.s)) continue;
-      if (this.level.structures?.some((deck) => deck.type === 'tunnel' && t.s >= deck.s0 - 2 && t.s <= deck.s1 + 2 && Math.abs(t.d - deck.d) < deck.w * 0.5 + 5)) continue;
-      tr.toWorld(t.s, t.d, t.h + tr.bankAt(t.s, t.d), this._v);
-      if (cabins.some((cabin) => (cabin.x - this._v.x) ** 2 + (cabin.z - this._v.z) ** 2 < 31.36)) continue;
-      if (!clear(this._v.x, this._v.z, t.s, 1.5)) continue;
-      const ck = Math.floor(t.s / 180);
-      let list = treeChunks.get(ck);
-      if (!list) {
-        list = [];
-        treeChunks.set(ck, list);
-      }
-      list.push({ x: this._v.x, y: this._v.y, z: this._v.z, sc: t.sc, s: t.s });
-    }
-    // 同套树部件几何体与材质被所有分块共享，dispose 时按 Set 去重释放
-    const sharedTreeParts = treeParts(this.theme);
-    for (const list of treeChunks.values()) {
-      const set = new InstancedSet(sharedTreeParts, list.length);
-      for (let k = 0; k < list.length; k++) {
-        const t = list[k];
-        this._v.set(t.x, t.y, t.z);
-        this._q.setFromEuler(this._e.set(0, hash(k + t.s) * 6, 0));
-        this._s.setScalar(t.sc);
-        this._m.compose(this._v, this._q, this._s);
-        set.set(k, this._m);
-      }
+    const obs = sliceRange(this.world.mountain.obstacles, this.s0, this.s1);
+    const groups = { tree: [], rock: [], mound: [], mover: [] };
+    for (const o of obs) groups[o.type === 'snowman' || o.type === 'snowball' ? 'mover' : o.type === 'tree' ? 'tree' : o.type === 'rock' ? 'rock' : 'mound'].push(o);
+    this.statics = [];
+    for (const kind of ['tree', 'rock', 'mound']) {
+      const list = groups[kind];
+      if (!list.length) continue;
+      const set = new InstancedSet(world.assets[kind], list.length);
+      list.forEach((o, k) => this.place(set, k, o.s, o.d, 0, o.size || 1, world));
       set.commit();
       for (const p of set.parts) {
         p.im.computeBoundingSphere();
         p.im.frustumCulled = true;
       }
-      this.root.add(set.group);
+      this.body.add(set.group);
+      this.statics.push({ set, list, tree: kind === 'tree' });
+    }
+    this.movers = groups.mover.map((o) => {
+      const obj = o.type === 'snowman' ? createSnowman() : createSnowball();
+      this.body.add(obj);
+      return { obj, o };
+    });
+    // 合批里每个实例对应哪个障碍：被撞倒的动画只动这一个槽位
+    for (const g of this.statics) g.slots = new Map(g.list.map((o, k) => [o, k]));
+  }
+
+  /** 金币（实例化）和鱼干 */
+  buildPickups() {
+    const world = this.world;
+    this.coins = sliceRange(this.world.mountain.coins, this.s0, this.s1);
+    this.coinSet = new InstancedSet(world.assets.coin, this.coins.length);
+    this.coinHidden = new Uint8Array(this.coins.length);
+    world._m.compose(world._v.set(0, -999, 0), world._q.identity(), world._s.setScalar(0.0001));
+    for (let k = 0; k < this.coins.length; k++) this.coinSet.set(k, world._m);
+    for (const p of this.coinSet.parts) p.im.frustumCulled = true;
+    this.body.add(this.coinSet.group);
+    this.fish = sliceRange(this.world.mountain.fish, this.s0, this.s1).map((f) => {
+      const obj = createFish();
+      obj.visible = false;
+      this.body.add(obj);
+      return { f, obj };
+    });
+  }
+
+  /** 装饰：按空间分块实例化生态树林、远山、夜间路灯 */
+  buildDecor() {
+    const world = this.world;
+    const tr = this.track;
+    const m = this.world.mountain;
+    const spots = [];
+    const inVillage = (s) => m.villages.some((v) => Math.abs(s - v.s) < 26);
+    for (let s = this.s0 + 4; s < this.s1; s += 4.8) {
+      const i = Math.floor(s);
+      const half = tr.wd[i] * 0.5;
+      for (const side of [-1, 1]) {
+        if (hash(s * 3 + side) < 0.36 || inVillage(s)) continue;
+        const off = 3.5 + hash(s * 5 + side * 7) * 26;
+        spots.push({ s, d: side * (half + off), h: bankHeight(off) - 0.2, sc: 0.8 + hash(s * 11 + side) * 0.9 });
+      }
+    }
+    for (const t of sliceRange(m.trees, this.s0, this.s1)) {
+      spots.push({ s: t.s, d: t.d, h: bankHeight(Math.abs(t.d) - tr.widthAt(t.s) * 0.5) - 0.2, sc: t.size });
+    }
+    if (spots.length) {
+      const set = new InstancedSet(world.assets.tree, spots.length);
+      spots.forEach((t, k) => {
+        tr.toWorld(t.s, t.d, t.h + tr.bankAt(t.s, t.d), world._v);
+        world._q.setFromEuler(world._e.set(0, hash(k + t.s) * 6, 0));
+        world._s.setScalar(t.sc);
+        world._m.compose(world._v, world._q, world._s);
+        set.set(k, world._m);
+      });
+      set.commit();
+      for (const p of set.parts) {
+        p.im.computeBoundingSphere();
+        p.im.frustumCulled = true;
+      }
+      this.body.add(set.group);
     }
 
     // —— 远山 ——
-    const cand = [];
-    const count = Math.ceil(tr.length / 64) + 4;
-    for (let k = 0; k < count; k++) {
-      const s = (k / count) * (tr.length + 200) - 60;
-      for (const side of [-1, 1]) {
-        cand.push({ s: Math.max(0, Math.min(tr.length, s)), d: side * (90 + hash(k * 3 + side) * 110), r: 45 + hash(k * 7 + side) * 50, hgt: 55 + hash(k * 9 + side) * 85 });
-      }
-    }
-    const endHd = tr.headingAt(tr.length);
-    for (let k = -3; k <= 3; k++) cand.push({ s: tr.length, d: k * 70, r: 70, hgt: 110 + hash(k + 50) * 60, ahead: 120, hd: endHd });
     const mts = [];
-    for (let k = 0; k < cand.length; k++) {
-      const m = cand[k];
-      tr.toWorld(m.s, m.d, -30, this._v);
-      if (m.ahead) {
-        this._v.x += Math.sin(m.hd) * m.ahead;
-        this._v.z -= Math.cos(m.hd) * m.ahead;
-        this._v.y -= 30;
+    for (const side of [-1, 1]) {
+      for (let k = 0; k < 3; k++) {
+        const n = this.ci * 31 + k * 7 + (side > 0 ? 3 : 0);
+        mts.push({
+          s: this.s0 + hash(n) * 128,
+          d: side * (95 + hash(n + 1) * 110),
+          r: 50 + hash(n + 2) * 55,
+          hgt: 60 + hash(n + 3) * 95,
+        });
       }
-      if (clear(this._v.x, this._v.z, m.s + (m.ahead || 0), m.r + 14)) {
-        mts.push({ ...m, x: this._v.x, y: this._v.y, z: this._v.z });
-      }
     }
-    if (mts.length) {
-      const mset = new InstancedSet(mountainParts(this.theme), mts.length);
-      mts.forEach((m, k) => {
-        this._v.set(m.x, m.y, m.z);
-        this._q.setFromEuler(this._e.set(0, hash(k * 5) * 6, 0));
-        this._s.set(m.r, m.hgt, m.r);
-        this._m.compose(this._v, this._q, this._s);
-        mset.set(k, this._m);
-      });
-      mset.commit();
-      this.root.add(mset.group);
-    }
-
-    // —— 悬崖边红白警示杆 ——
-    const poles = [];
-    for (let s = 0; s < tr.length; s += 5) {
-      const i = Math.floor(s);
-      if (tr.edge[i] !== 1 || tr.gap[i]) continue;
-      poles.push([s, -1], [s, 1]);
-    }
-    if (poles.length) {
-      const pset = new InstancedSet(
-        [
-          { geo: new THREE.CylinderGeometry(0.07, 0.07, 1.2, 6), mat: flatMat(0xe53935), matrix: new THREE.Matrix4().makeTranslation(0, 0.6, 0) },
-          { geo: new THREE.CylinderGeometry(0.075, 0.075, 0.3, 6), mat: flatMat(0xffffff), matrix: new THREE.Matrix4().makeTranslation(0, 0.75, 0) },
-        ],
-        poles.length
-      );
-      poles.forEach(([s, side], k) => {
-        const offset = side * (tr.widthAt(s) * 0.5 + 0.15);
-        tr.toWorld(s, offset, tr.bankAt(s, offset), this._v);
-        this._m.makeTranslation(this._v.x, this._v.y, this._v.z);
-        pset.set(k, this._m);
-      });
-      pset.commit();
-      this.root.add(pset.group);
-    }
+    const mset = new InstancedSet(world.assets.mountain, mts.length);
+    mts.forEach((mt, k) => {
+      tr.toWorld(mt.s, mt.d, -32, world._v);
+      world._q.setFromEuler(world._e.set(0, hash(k * 5 + this.ci) * 6, 0));
+      world._s.set(mt.r, mt.hgt, mt.r);
+      world._m.compose(world._v, world._q, world._s);
+      mset.set(k, world._m);
+    });
+    mset.commit();
+    this.body.add(mset.group);
 
     // —— 夜间路灯 ——
-    if (this.night) {
+    if (world.night) {
       const lamps = [];
-      for (let distance = 20; distance < tr.length; distance += 28) {
-        if (tr.isGap(distance) || this.level.structures?.some((deck) => deck.type === 'tunnel' && distance >= deck.s0 && distance <= deck.s1)) continue;
-        lamps.push([distance, Math.floor(distance / 28) % 2 ? 1 : -1]);
+      for (let s = this.s0; s < this.s1; s += 28) {
+        const side = Math.floor(s / 28) % 2 ? 1 : -1;
+        const half = tr.widthAt(s) * 0.5;
+        const off = side * (half + 1.6);
+        lamps.push({ s, d: off, h: 0.6 });
       }
-      if (lamps.length) {
-        const lset = new InstancedSet(
-          [
-            { geo: new THREE.CylinderGeometry(0.08, 0.1, 3.4, 6), mat: flatMat(0x263238), matrix: new THREE.Matrix4().makeTranslation(0, 1.7, 0) },
-            { geo: new THREE.SphereGeometry(0.32, 8, 6), mat: new THREE.MeshBasicMaterial({ color: 0xffe082 }), matrix: new THREE.Matrix4().makeTranslation(0, 3.5, 0) },
-            { geo: new THREE.SphereGeometry(0.8, 10, 8), mat: new THREE.MeshBasicMaterial({ color: 0xffd54f, transparent: true, opacity: 0.18, depthWrite: false }), matrix: new THREE.Matrix4().makeTranslation(0, 3.5, 0) },
-          ],
-          lamps.length
-        );
-        lamps.forEach(([s, side], k) => {
-          const i = Math.floor(s);
-          const h = tr.edge[i] === 1 ? -0.4 : 0.6;
-          const offset = side * (tr.widthAt(s) * 0.5 + 1.6);
-          tr.toWorld(s, offset, h + tr.bankAt(s, offset), this._v);
-          this._m.makeTranslation(this._v.x, this._v.y, this._v.z);
-          lset.set(k, this._m);
-        });
-        lset.commit();
-        this.root.add(lset.group);
-      }
+      const lset = new InstancedSet(world.assets.lamp, lamps.length);
+      lamps.forEach((l, k) => this.place(lset, k, l.s, l.d, l.h, 1, world));
+      lset.commit();
+      for (const p of lset.parts) p.im.frustumCulled = true;
+      this.body.add(lset.group);
     }
   }
 
+  /** 重开一局：金币归位、扶正被撞倒的障碍、旗门光带重新出现 */
+  reset() {
+    this.knock.clear();
+    this.coinHidden.fill(0);
+    for (const r of this.gateRibbons) {
+      r.mesh.visible = true;
+    }
+    for (const { obj } of this.movers) {
+      obj.visible = false;
+      obj.scale.setScalar(1);
+    }
+    for (const g of this.statics) g.slots.forEach((slot, o) => this.staticMatrix(g.set, g.tree, slot, o, 0));
+    for (const g of this.statics) g.set.commit();
+    this.awake = false;
+  }
+
+  /** 静态障碍的当前姿态（被撞倒时倒下并缩小） */
+  staticMatrix(set, isTree, slot, o, progress) {
+    const world = this.world;
+    const tr = this.track;
+    const tilt = isTree ? progress * 1.35 * (o.d >= 0 ? 1 : -1) : 0;
+    const scale = isTree ? o.size : o.size * (1 - progress);
+    tr.toWorld(o.s, o.d, tr.bankAt(o.s, o.d), world._v);
+    world._q.setFromEuler(world._e.set(0, -tr.headingAt(o.s) + slot, -tilt));
+    world._s.setScalar(Math.max(0.0001, scale));
+    world._m.compose(world._v, world._q, world._s);
+    set.set(slot, world._m);
+  }
+
   /**
-   * 每帧把物理状态增量同步到画面（只更新视野内及动画中的元素，CPU 开销降低 85%+）
+   * 每帧：把物理状态同步到画面。离玩家很远的分块只做一次“收起”，不再逐帧计算。
+   * @param {object} run
+   * @param {number} t 时间
+   * @param {number} dt
    */
   sync(run, t, dt) {
+    const near = this.s1 > run.s - 34 && this.s0 < run.s + 190;
+    if (!near) {
+      if (this.awake) this.sleep();
+      return;
+    }
+    this.awake = true;
+    const world = this.world;
     const tr = this.track;
-    this.syncAdventure?.(run, t);
-    if (!this._obsReady) this._initStaticObstacles(run);
 
-    // —— 静态障碍：只更新被撞倒动画中的极少数实例 ——
-    const updateKnocked = (set, list, isTree) => {
+    // —— 静态障碍：只更新正在倒下的那几个实例 ——
+    for (const g of this.statics) {
       let dirty = false;
-      for (let k = 0; k < list.length; k++) {
-        const oi = list[k];
-        const o = run.obstacles[oi];
+      for (const o of g.list) {
         if (!o.knocked) continue;
-        const prevP = this.knockAnim.get(oi) || 0;
-        if (prevP >= 1) continue;
-        const p = Math.min(1, prevP + dt * 2.5);
-        this.knockAnim.set(oi, p);
-        const tilt = isTree ? p * 1.35 * (o.d >= run.d ? 1 : -1) : 0;
-        const scale = isTree ? o.size : o.size * (1 - p);
-        tr.toWorld(o.s, o.d, tr.bankAt(o.s, o.d), this._v);
-        this._q.setFromEuler(this._e.set(0, -tr.headingAt(o.s) + oi, -tilt));
-        this._s.setScalar(Math.max(0.0001, scale));
-        this._m.compose(this._v, this._q, this._s);
-        set.set(k, this._m);
+        const prev = this.knock.get(o) || 0;
+        if (prev >= 1) continue;
+        const p = Math.min(1, prev + dt * 2.5);
+        this.knock.set(o, p);
+        this.staticMatrix(g.set, g.tree, g.slots.get(o), o, p);
         dirty = true;
       }
-      if (dirty) set.commit();
-    };
-    updateKnocked(this.trees, this.treeIdx, true);
-    updateKnocked(this.rocks, this.rockIdx, false);
-    updateKnocked(this.mounds, this.moundIdx, false);
+      if (dirty) g.set.commit();
+    }
 
-    // —— 动态障碍（雪人、雪球）：仅更新可视窗口 [s - 20, s + 175] ——
-    const movers = this.moverMap || [];
-    for (let m = 0; m < movers.length; m++) {
-      const { i, obj } = movers[m];
-      const o = run.obstacles[i];
+    // —— 动态障碍（雪人、滚雪球）——
+    for (const { obj, o } of this.movers) {
       const ds = o.s - run.s;
-      if (ds < -20 || ds > 175) {
+      if (ds < -24 || ds > 185) {
         obj.visible = false;
         continue;
       }
-      obj.visible = true;
       const d = obstacleD(o, run.t);
       if (o.knocked) {
-        const p = Math.min(1, (this.knockAnim.get(i) || 0) + dt * 1.8);
-        this.knockAnim.set(i, p);
+        const p = Math.min(1, (this.knock.get(o) || 0) + dt * 1.8);
+        this.knock.set(o, p);
         tr.toWorld(o.s + p * 6, d, tr.bankAt(o.s, d) + p * 4, obj.position);
         obj.scale.setScalar(Math.max(0.001, 1 - p));
         obj.rotation.z += dt * 8;
         continue;
       }
+      obj.visible = true;
       obj.scale.setScalar(1);
       tr.toWorld(o.s, d, tr.bankAt(o.s, d), obj.position);
       obj.rotation.set(0, -tr.headingAt(o.s) + Math.PI, 0);
@@ -751,96 +559,278 @@ export class World {
       else obj.rotation.z = Math.sin(run.t * o.speed * 2) * 0.08;
     }
 
-    // —— 金币：二分定位可视窗口 [s - 18, s + 165]，窗口外零计算 ——
-    const coins = run.coins;
-    const clen = coins.length;
-    if (clen > 0) {
-      const minS = run.s - 18;
-      const maxS = run.s + 165;
-      let lo = 0, hi = clen;
-      while (lo < hi) {
-        const mid = (lo + hi) >>> 1;
-        if (coins[mid].s < minS) lo = mid + 1;
-        else hi = mid;
+    // —— 金币：转圈 + 上下浮动，被吃掉的缩没 ——
+    const lo = run.s - 24, hi = run.s + 180;
+    for (let k = 0; k < this.coins.length; k++) {
+      const c = this.coins[k];
+      if (c.taken) {
+        if (!this.coinHidden[k]) this.hideCoin(k);
+        continue;
       }
-      let end = lo;
-      while (end < clen && coins[end].s <= maxS) end++;
-
-      // 把上一帧滚出窗口的金币隐藏
-      const [prevLo, prevEnd] = this._lastCoinRange;
-      if (prevLo >= 0) {
-        this._s.setScalar(0.0001);
-        this._m.compose(this._v.set(0, -999, 0), this._q.identity(), this._s);
-        for (let k = prevLo; k < Math.min(prevEnd, lo); k++) {
-          if (!this._coinHidden[k]) {
-            this.coinSet.set(k, this._m);
-            this._coinHidden[k] = 1;
-          }
-        }
-      }
-      // 更新当前窗口内的金币旋转与浮动
-      for (let k = lo; k < end; k++) {
-        const c = coins[k];
-        if (c.taken) {
-          if (!this._coinHidden[k]) {
-            this._s.setScalar(0.0001);
-            this._m.compose(this._v.set(0, -999, 0), this._q.identity(), this._s);
-            this.coinSet.set(k, this._m);
-            this._coinHidden[k] = 1;
-          }
-          continue;
-        }
-        this._coinHidden[k] = 0;
-        tr.toWorld(c.s, c.d, c.h + Math.sin(t * 3 + k) * 0.1, this._v);
-        this._q.setFromEuler(this._e.set(0, t * 3 + k * 0.3 - tr.headingAt(c.s), 0));
-        this._s.setScalar(1);
-        this._m.compose(this._v, this._q, this._s);
-        this.coinSet.set(k, this._m);
-      }
-      this._lastCoinRange[0] = lo;
-      this._lastCoinRange[1] = end;
-      if (end > lo || prevLo >= 0) this.coinSet.commit();
+      if (c.s < lo || c.s > hi) continue;
+      tr.toWorld(c.s, c.d, c.h + Math.sin(t * 3 + k) * 0.1, world._v);
+      world._q.setFromEuler(world._e.set(0, t * 3 + k * 0.3 - tr.headingAt(c.s), 0));
+      world._s.setScalar(1);
+      world._m.compose(world._v, world._q, world._s);
+      this.coinSet.set(k, world._m);
+      if (this.coinHidden[k]) this.coinHidden[k] = 0;
     }
+    this.coinSet.commit();
 
-    // —— 旗门穿越状态反馈 ——
-    for (let i = 0; i < this.gateRibbons.length; i++) {
-      const r = this.gateRibbons[i];
-      if (!r.passed && run.gates[r.gateIdx]?.passed) {
-        r.passed = true;
-        r.mesh.visible = false;
-      }
-    }
-
-    // —— 鱼干（每关仅 3 条） ——
-    for (let k = 0; k < run.fish.length; k++) {
-      const f = run.fish[k];
-      const obj = this.fishObjs[k];
+    // —— 鱼干 ——
+    for (const { f, obj } of this.fish) {
       obj.visible = !f.taken;
       if (!obj.visible) continue;
-      tr.toWorld(f.s, f.d, f.h + 0.2 + Math.sin(t * 2.5 + k) * 0.18, obj.position);
-      obj.rotation.y = t * 2 + k;
+      tr.toWorld(f.s, f.d, f.h + 0.2 + Math.sin(t * 2.5 + f.s) * 0.18, obj.position);
+      obj.rotation.y = t * 2 + f.s;
     }
 
-    // —— 加速带箭头流动 ——
-    if (this.boostTex) this.boostTex.offset.y = -((t * 1.5) % 1);
+    // —— 旗门穿越反馈 ——
+    for (const r of this.gateRibbons) if (r.mesh.visible && r.gate.passed) r.mesh.visible = false;
+
+    if (this.spray) this.spray(run, t, true);
   }
 
-  /** 移除并释放本关所有非共享资源 */
+  /** 离开可视窗口：金币、雪球、气雾一次性收起，之后再不为这块花时间 */
+  sleep() {
+    this.awake = false;
+    for (let k = 0; k < this.coins.length; k++) this.hideCoin(k);
+    this.coinSet.commit();
+    for (const { obj } of this.movers) obj.visible = false;
+    for (const { obj } of this.fish) obj.visible = false;
+    if (this.spray) this.spray(null, 0, false);
+  }
+
+  hideCoin(k) {
+    this.coinHidden[k] = 1;
+    this.world._m.compose(this.world._v.set(0, -999, 0), this.world._q.identity(), this.world._s.setScalar(0.0001));
+    this.coinSet.set(k, this.world._m);
+  }
+
+  /** 移出场景并释放这一块独占的资源（共享的几何体和缓存材质不动） */
   dispose() {
-    this.scene.remove(this.root);
-    this.syncAdventure = null;
+    const world = this.world;
+    world.root.remove(this.body);
     const resources = new Set();
-    this.root.traverse((object) => {
+    this.body.traverse((object) => {
       if (object.isInstancedMesh) object.dispose();
-      if (object.geometry) resources.add(object.geometry);
-      if (!object.material) return;
-      for (const material of Array.isArray(object.material) ? object.material : [object.material]) {
-        if (material.isMeshLambertMaterial && !material.vertexColors) continue;
-        if (material.map && !material.userData?.sharedMap) resources.add(material.map);
+      if (object.geometry && !world.sharedGeo.has(object.geometry)) resources.add(object.geometry);
+      const mats = object.material ? (Array.isArray(object.material) ? object.material : [object.material]) : [];
+      for (const material of mats) {
+        if (world.sharedMat.has(material)) continue;
+        if (material.map && !world.sharedTex.has(material.map)) resources.add(material.map);
         resources.add(material);
       }
     });
     for (const resource of resources) resource.dispose();
+    this.body.clear();
+  }
+}
+
+export class World {
+  /**
+   * @param {THREE.Scene} scene 场景
+   * @param {import('../core/trackdata.js').TrackData} track 赛道数据（无限雪山）
+   * @param {object} theme 雪场皮肤（config.MAP_SKINS 的一项）
+   */
+  constructor(scene, track, theme) {
+    this.scene = scene;
+    this.track = track;
+    this.mountain = track.mountain;
+    this.theme = theme;
+    this.night = !!theme.night;
+    this.pipeTint = new THREE.Color(theme.card?.[0] ?? theme.sky);
+    this.root = new THREE.Group();
+    this.views = new Map();
+    this.slingSpan = 6.4;
+    this.lastS = 0;
+    this._v = new THREE.Vector3();
+    this._m = new THREE.Matrix4();
+    this._q = new THREE.Quaternion();
+    this._e = new THREE.Euler();
+    this._s = new THREE.Vector3();
+    scene.add(this.root);
+    this.makeAssets(theme);
+    this.slingTier = slingTier(save.upgrades.sling);
+    this.addSling();
+    this.stream(0, true);
+  }
+
+  /** 换一张雪场皮肤：原地重建所有分块 */
+  setTheme(theme) {
+    for (const view of this.views.values()) view.dispose();
+    this.views.clear();
+    this.root.remove(this.slingPosts);
+    this.slingPosts.traverse((o) => o.geometry && o.geometry.dispose());
+    this.disposeAssets();
+    this._flags?.clear();
+    this.night = !!theme.night;
+    this.pipeTint = new THREE.Color(theme.card?.[0] ?? theme.sky);
+    this.theme = theme;
+    this.makeAssets(theme);
+    this.addSling();
+    this.stream(this.lastS || 0, true);
+  }
+
+  /** 本世界独占的几何体 / 材质 / 贴图（销毁时释放；flatMat 缓存和通用贴图缓存不在其中） */
+  makeAssets(theme) {
+    this.assets = {};
+    const terrainMap = trackTexture(theme.trackTex || 'corduroy');
+    this.assets.terrain = new THREE.MeshLambertMaterial({ map: terrainMap, vertexColors: true, flatShading: true });
+    this.assets.ice = new THREE.MeshPhongMaterial({
+      color: this.night ? 0x5f8fc0 : 0x9fe0ff, shininess: 120, specular: 0xffffff, transparent: true, opacity: 0.84,
+    });
+    this.assets.deep = flatMat(this.night ? 0xdde6f7 : 0xffffff);
+    const boostTex = boostTexture();
+    boostTex.wrapS = boostTex.wrapT = THREE.RepeatWrapping;
+    this.boostTex = boostTex;
+    this.assets.boost = new THREE.MeshBasicMaterial({ map: boostTex });
+    this.assets.rampTop = flatMat(this.night ? 0xc7d6f0 : 0xeaf6ff);
+    this.assets.rampSide = flatMat(0xff7043);
+    this.assets.tree = treeParts(theme);
+    this.assets.rock = rockParts(theme);
+    this.assets.mound = moundParts(theme);
+    this.assets.mountain = mountainParts(theme);
+    this.assets.coin = coinParts();
+    this.assets.windsock = windsockParts();
+    this.assets.lamp = [
+      { geo: new THREE.CylinderGeometry(0.08, 0.1, 3.4, 6), mat: flatMat(0x263238), matrix: new THREE.Matrix4().makeTranslation(0, 1.7, 0) },
+      { geo: new THREE.SphereGeometry(0.32, 8, 6), mat: flatMat(0xffe082), matrix: new THREE.Matrix4().makeTranslation(0, 3.5, 0) },
+    ];
+    this.scenery = createSceneryAssets();
+    // 共享资源清单：分块释放时跳过它们，只有换皮肤或 World 销毁时才真正释放
+    this.sharedGeo = new Set();
+    this.sharedTex = new Set([terrainMap]);
+    this.sharedMat = new Set();
+    const register = (parts) => {
+      for (const p of parts) {
+        this.sharedGeo.add(p.geo);
+        this.sharedMat.add(p.mat);
+      }
+    };
+    for (const key of ['tree', 'rock', 'mound', 'mountain', 'coin', 'windsock', 'lamp']) register(this.assets[key]);
+    this.sharedGeo.add(this.scenery.box);
+    this.sharedGeo.add(this.scenery.puff);
+    this.sharedMat.add(this.scenery.surface);
+    this.sharedMat.add(this.scenery.light);
+    // 地形、覆盖层、加速带、跳台的材质也是所有分块共用的
+    for (const key of ['terrain', 'ice', 'boost', 'deep', 'rampTop', 'rampSide']) this.sharedMat.add(this.assets[key]);
+  }
+
+  /** 某种颜色的小旗部件（同色共享几何体） */
+  flagParts(color) {
+    this._flags ??= new Map();
+    if (!this._flags.has(color)) {
+      const parts = flagPartsOf(color);
+      for (const p of parts) {
+        this.sharedGeo.add(p.geo);
+        this.sharedMat.add(p.mat);
+      }
+      this._flags.set(color, parts);
+    }
+    return this._flags.get(color);
+  }
+
+  /** 把物体放到赛道坐标 (s, d, h) 上，并朝向赛道前进方向 */
+  placeOnTrack(obj, s, d, h) {
+    this.track.toWorld(s, d, h + this.track.bankAt(s, d), obj.position);
+    obj.rotation.y = -this.track.headingAt(s);
+  }
+
+  /** 换弹弓外观（升级弹弓后立刻换新样式） */
+  setSlingTier(tier) {
+    this.slingTier = tier;
+    if (this.slingPosts) {
+      this.root.remove(this.slingPosts);
+      this.slingPosts.traverse((o) => o.geometry && o.geometry.dispose());
+    }
+    this.addSling();
+  }
+
+  addSling() {
+    this.slingPosts = createSlingPosts(this.slingSpan, this.slingTier || slingTier(save.upgrades.sling));
+    this.placeOnTrack(this.slingPosts, SLING.startS, 0, 0);
+    this.root.add(this.slingPosts);
+  }
+
+  /** 路边的树、屋子长在雪堤上的高度 */
+  bankHeight(off) {
+    return bankHeight(off);
+  }
+
+  /** 脚下雪面的相对高度（影子贴地用） */
+  groundHeight(s, d) {
+    return this.track.bankAt(s, d) + this.track.rampHeightAt(s, d);
+  }
+
+  /**
+   * 让“身边”的几块保持就位：缺的补上（异步时每帧最多新建一块），多余的控制释放。
+   * @param {number} s 玩家位置 @param {boolean} sync 是否一次建完（回到起点、换皮肤时）
+   */
+  stream(s, sync = false) {
+    this.track.ensure(s + 4);
+    const ci = Math.max(0, Math.floor(s / CHUNK_LEN));
+    this.lastS = s;
+    const lo = Math.max(0, ci - BEHIND), hi = ci + AHEAD;
+    for (const [k, view] of this.views) {
+      if (k < lo || k > hi) {
+        view.dispose();
+        this.views.delete(k);
+      }
+    }
+    // 离玩家最近的那一块最先建，保证视野里永远是完整的
+    const order = [];
+    for (let k = lo; k <= hi; k++) if (!this.views.has(k)) order.push(k);
+    order.sort((a, b) => Math.abs(a - ci) - Math.abs(b - ci));
+    let built = 0;
+    for (const k of order) {
+      this.views.set(k, new ChunkView(this, k));
+      built++;
+      if (!sync && built >= 1) break;
+    }
+  }
+
+  /** 重开一局：所有分块里的金币、障碍、旗门恢复原样 */
+  resetVisuals() {
+    for (const view of this.views.values()) view.reset();
+  }
+
+  /** 每帧：按需加载分块，再把物理状态同步到各块 */
+  sync(run, t, dt) {
+    this.stream(run.s);
+    if (this.boostTex) this.boostTex.offset.y = -((t * 1.5) % 1);
+    for (const view of this.views.values()) view.sync(run, t, dt);
+  }
+
+  /** 释放本世界的一切（离开这一关/换皮肤前调用） */
+  dispose() {
+    for (const view of this.views.values()) view.dispose();
+    this.views.clear();
+    this.root.traverse((object) => {
+      if (object.isInstancedMesh) object.dispose();
+      if (object.geometry) object.geometry.dispose();
+      const mats = object.material ? (Array.isArray(object.material) ? object.material : [object.material]) : [];
+      for (const material of mats) {
+        if (material.isMeshLambertMaterial && !material.map && !material.emissiveIntensity) continue;
+        if (material.map && !this.sharedTex.has(material.map)) material.map.dispose();
+        material.dispose();
+      }
+    });
+    this.disposeAssets();
     this.root.clear();
+    this.scene.remove(this.root);
+    this._flags?.clear();
+  }
+
+  disposeAssets() {
+    for (const parts of Object.values(this.assets)) {
+      if (!Array.isArray(parts)) continue;
+      for (const p of parts) p.geo.dispose();
+    }
+    for (const key of ['terrain', 'ice', 'boost']) this.assets[key]?.dispose();
+    this.boostTex?.dispose();
+    for (const parts of this._flags?.values() || []) for (const p of parts) p.geo.dispose();
+    this.scenery?.box.dispose();
+    this.scenery?.puff.dispose();
   }
 }

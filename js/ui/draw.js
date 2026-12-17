@@ -340,7 +340,7 @@ export function pill(ctx, cx, cy, items, o = {}) {
 }
 
 /**
- * 圆形小按钮（主页的每日/选关等、局内的暂停/重来）
+ * 圆形小按钮（主页的每日/纪录等、局内的暂停/重来）
  */
 export function roundButton(ctx, cx, cy, r, label, o = {}) {
   if (!o.flat) circle(ctx, cx, cy, r, o.bg || 'rgba(20, 35, 60, .6)');

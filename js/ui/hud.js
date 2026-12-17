@@ -1,8 +1,8 @@
 // =============================================================
-// hud.js —— 局内界面：距离、速度表、进度条、拉弓力度（含甜点区）、
-//          连击/心流能量槽、道具按钮、零重绘摇杆、可选独立跳跃键
+// hud.js —— 局内界面：距离、速度表、纪录进度条、拉弓力度（含甜点区）、
+//          连击/心流能量槽、道具按钮、零重绘的左右转向圆环
 // =============================================================
-import { PHYS } from '../core/config.js';
+import { PHYS, REWARD, MILESTONES } from '../core/config.js';
 import { save } from '../core/storage.js';
 import { emoji, measure, pill, roundButton, rowWidth, text, box, circle, roundRect, TOAST_COLOR } from './draw.js';
 
@@ -10,8 +10,9 @@ import { emoji, measure, pill, roundButton, rowWidth, text, box, circle, roundRe
 const TOAST_TIME = 1.2;
 /** 局内可以点着用的道具 */
 const ITEM_KEYS = ['rocket', 'magnet'];
-/** 速度表圆弧的弧度：从左下起转 270°（半径 50） */
+/** 速度表圆弧的弧度：从左下起转 270°（半径 50），表满对应 220 千米/小时 */
 const ARC_SPEED = Math.PI * 1.5;
+const SPEED_MAX = 220;
 
 /** 画一圈虚线（不用 setLineDash：小游戏上不一定支持） */
 function dashRing(ctx, cx, cy, r, color, width) {
@@ -30,16 +31,14 @@ export class Hud {
   /** @param {import('./kit.js').Root} ui 界面根 */
   constructor(ui) {
     this.ui = ui;
-    this.h = { onPause() {}, onRestart() {}, onItem() {}, onJumpDown() {}, onJumpUp() {} };
+    this.h = { onPause() {}, onRestart() {}, onItem() {} };
     this.shown = false;
     this.phase = 'aim';
-    this.jumpPressed = false;
     this.power = 0;
-    this.prog = 0;
-    this.pct = -1;
+    this.prog = -1;
+    this.beat = false;
     this.kmh = -1;
     this.dist = '';
-    this.chaseGap = null;
     this.coins = 0;
     this.fish = 0;
     this.shield = false;
@@ -83,7 +82,7 @@ export class Hud {
           }
         },
         tick: (dt, now) => {
-          layer.alpha = Math.max(0, Math.min(0.82, (this.kmh - 85) / 105));
+          layer.alpha = Math.max(0, Math.min(0.82, (this.kmh - 60) / 110));
           layer.dy = Math.sin(now * 0.013 + side) * 8;
         },
       });
@@ -125,17 +124,6 @@ export class Hud {
       paint: () => this.paintCombo(),
     });
 
-    // —— 雪崩距离警示 ——
-    L.chase = ui.layer('hud.chase', {
-      z: 30,
-      fit: (screen) => [screen.W / 2 - 76, screen.T + 91, 152, 26],
-      paint: () => {
-        const ctx = L.chase.ctx;
-        box(ctx, 0, 0, 152, 26, 13, this.chaseGap <= 35 ? '#ad3928' : 'rgba(20,35,60,.8)');
-        text(ctx, `雪崩距你 ${this.chaseGap} 米`, 76, 13, { size: 14, outline: false, shadow: 0 });
-      },
-    });
-
     // —— 拉弓力度半圆（含金色甜点区）——
     L.power = ui.layer('hud.power', {
       z: 30,
@@ -143,7 +131,7 @@ export class Hud {
       paint: () => this.paintPower(),
     });
 
-    // —— 右侧进度条 ——
+    // —— 右侧进度条：离最远纪录（或下一个里程碑）还有多远 ——
     L.progress = ui.layer('hud.progress', {
       z: 30,
       fit: (s) => [s.W - s.R - 56, s.T + 92, 52, Math.round(s.H * 0.36) + 54],
@@ -157,43 +145,22 @@ export class Hud {
       paint: () => this.paintSpeedo(),
     });
 
-    // —— 右下道具按钮 ——
+    // —— 右下道具按钮（在转向圆环待机提示的上方）——
     L.items = ui.layer('hud.items', {
       z: 30,
-      fit: (s) => [s.W - s.R - 14 - 156, s.H - s.B - 92, 156, 70],
+      fit: (s) => [s.W - s.R - 14 - 156, s.H - s.B - 208, 156, 70],
       paint: () => this.paintItems(),
     });
 
-    // —— 独立跳跃/空翻键（默认开启且位于左侧，可在设置切换开启与左/右位置；短按起跳、长按空中空翻）——
-    L.jumpBtn = ui.layer('hud.jumpBtn', {
-      z: 30,
-      fit: (s) =>
-        save.jumpSide === 'right'
-          ? [s.W - s.R - 94, s.H - s.B - 178, 78, 78]
-          : [s.L + 16, s.H - s.B - 224, 78, 78],
-      paint: () => {
-        const c = L.jumpBtn.ctx;
-        const on = this.jumpPressed;
-        circle(c, 39, 39, 35, on ? 'rgba(255, 193, 7, .78)' : 'rgba(30, 136, 229, .62)', {
-          border: 3,
-          borderColor: on ? '#fff59d' : 'rgba(255, 255, 255, .9)',
-        });
-        text(c, '跳', 39, 31, { size: 22, outline: false });
-        text(c, '长按空翻', 39, 53, { size: 10, outline: false, weight: 800, color: on ? '#fffde7' : '#e1f5fe' });
-        L.jumpBtn.hot(0, 0, 78, 78, () => this.h.onJumpDown(), { fire: 'down', up: () => this.h.onJumpUp() });
-      },
-    });
-
-    // —— 零重绘滑行摇杆：外环和圆点拆成两块静态贴图，拖动时只改 x/y 坐标，0 重绘 0 上传！——
+    // —— 零重绘转向圆环：外环和圆点拆成两块静态贴图，拖动时只改 x 坐标，0 重绘 0 上传！——
     L.joyRing = ui.layer('hud.joyRing', {
       z: 25,
       fit: () => [-200, -200, 132, 132],
       paint: () => {
         const c = L.joyRing.ctx;
         circle(c, 66, 66, 60, 'rgba(160, 215, 255, .18)', { border: 4, borderColor: 'rgba(130, 205, 255, .9)' });
-        // 顶部小箭头提示可上推俯冲，底部提示可下拉急刹
-        text(c, '▲', 66, 17, { size: 10, outline: false, color: 'rgba(255,255,255,.55)' });
-        text(c, '▼', 66, 116, { size: 10, outline: false, color: 'rgba(255,255,255,.55)' });
+        text(c, '◀', 18, 72, { size: 12, outline: false, color: 'rgba(255,255,255,.75)' });
+        text(c, '▶', 114, 72, { size: 12, outline: false, color: 'rgba(255,255,255,.75)' });
       },
     });
     L.joyKnob = ui.layer('hud.joyKnob', {
@@ -209,10 +176,10 @@ export class Hud {
       },
     });
 
-    // —— 零重绘待机摇杆提示：虚线圆静态绘制，圆点仅改图层 dx 晃动，彻底消除 60fps 纹理重传！——
+    // —— 零重绘待机提示：虚线圆静态绘制，圆点只改图层 dx 左右晃动 ——
     L.joyIdleRing = ui.layer('hud.joyIdleRing', {
       z: 25,
-      fit: (s) => [s.W / 2 - 46, s.H - s.B - 34 - 92, 92, 92],
+      fit: (s) => [s.W - s.R - 34 - 92, s.H - s.B - 34 - 92, 92, 92],
       paint: () => {
         const c = L.joyIdleRing.ctx;
         circle(c, 46, 46, 44, 'rgba(160, 215, 255, .15)');
@@ -221,9 +188,9 @@ export class Hud {
     });
     L.joyIdleKnob = ui.layer('hud.joyIdleKnob', {
       z: 26,
-      fit: (s) => [s.W / 2 - 20, s.H - s.B - 34 - 66, 40, 40],
+      fit: (s) => [s.W - s.R - 34 - 92 + 26, s.H - s.B - 34 - 92 + 26, 40, 40],
       tick: (dt, now) => {
-        L.joyIdleKnob.dx = Math.sin(((now % 1600) / 1600) * Math.PI * 2) * 18;
+        L.joyIdleKnob.dx = Math.sin(((now % 1600) / 1600) * Math.PI * 2) * 20;
       },
       paint: () => {
         const c = L.joyIdleKnob.ctx;
@@ -262,7 +229,7 @@ export class Hud {
 
   hintBottom() {
     const s = this.ui.size;
-    return this.phase === 'slide' ? 150 : Math.round(s.H * 0.09);
+    return this.phase === 'slide' ? 160 : Math.round(s.H * 0.09);
   }
 
   paintStats() {
@@ -270,14 +237,14 @@ export class Hud {
     const c = L.stats.ctx;
     const pills = [
       [{ t: 'coin', size: 14 }, { t: 'gap', size: 4 }, { t: 'text', s: String(this.coins), size: 15 }],
-      [{ t: 'emoji', s: '🐟', size: 17 }, { t: 'gap', size: 4 }, { t: 'text', s: `${this.fish}/3`, size: 15 }],
+      [{ t: 'emoji', s: '🐟', size: 17 }, { t: 'gap', size: 4 }, { t: 'text', s: String(this.fish), size: 15 }],
     ];
     if (this.shield) pills.push([{ t: 'emoji', s: '🛡️', size: 17 }]);
     const widths = pills.map((p) => rowWidth(c, p) + 20);
     const total = widths.reduce((a, b) => a + b, 0) + 8 * (pills.length - 1);
     let x = (L.stats.w - total) / 2;
     pills.forEach((p, i) => {
-      pill(c, x + widths[i] / 2, 14, p, { h: 26, padX: 10, padL: 10, bg: i === 2 ? 'rgba(2, 136, 209, .7)' : 'rgba(20, 35, 60, .45)' });
+      pill(c, x + widths[i] / 2, 14, p, { h: 26, padX: 10, padL: 10, bg: 'rgba(20, 35, 60, .45)' });
       x += widths[i] + 8;
     });
   }
@@ -287,7 +254,7 @@ export class Hud {
     const fever = this.feverLeft > 0;
     const bg = fever ? 'rgba(255, 143, 0, .86)' : 'rgba(20, 35, 60, .62)';
     box(c, 0, 0, 146, 42, 12, bg, fever ? { border: 2, borderColor: '#fff59d' } : {});
-    const label = fever ? `🔥 心流极速 ${this.feverLeft}s` : `连击 ×${this.combo}`;
+    const label = fever ? `🔥 零摩擦 ${this.feverLeft}s` : `连击 ×${this.combo}`;
     text(c, label, 10, 15, { size: 14, outline: false, align: 'left', color: fever ? '#ffffff' : '#ffe082' });
     // 心流能量条
     box(c, 10, 28, 126, 7, 3.5, 'rgba(255,255,255,.22)');
@@ -328,29 +295,40 @@ export class Hud {
     });
   }
 
+  /** 进度条：目标是自己的最远纪录（还没有纪录时是第一个里程碑）；滑过目标之后变成金色“新纪录” */
+  progressTarget() {
+    return save.best > 0 ? save.best : MILESTONES[0].at;
+  }
+
   paintProgress() {
     const L = this.L;
     const c = L.progress.ctx;
     const x = 8;
     const top = 32;
     const th = L.progress.h - top - 22;
-    emoji(c, '🏁', x + 15, 12, 20);
+    emoji(c, this.beat ? '🏆' : '🎯', x + 15, 12, 20);
     box(c, x, top, 30, th, 15, 'rgba(255, 255, 255, .55)', { border: 3, borderColor: '#3a6ea8' });
-    const fh = (th - 6) * this.prog;
+    const fh = (th - 6) * Math.max(0, Math.min(1, this.prog));
     if (fh > 0.5) {
       c.save();
       roundRect(c, x + 3, top + 3, 24, th - 6, 12);
       c.clip();
       const g = c.createLinearGradient(0, top, 0, top + th);
-      g.addColorStop(0, '#80deea');
-      g.addColorStop(1, '#26c6da');
+      if (this.beat) {
+        g.addColorStop(0, '#ffe082');
+        g.addColorStop(1, '#ffa000');
+      } else {
+        g.addColorStop(0, '#80deea');
+        g.addColorStop(1, '#26c6da');
+      }
       c.fillStyle = g;
-      c.fillRect(x + 3, top + 3 + (th - 6 - fh), 24, fh);
+      c.fillRect(x + 3, top + 3 + (th - 6 - Math.min(fh, th - 6)), 24, Math.min(fh, th - 6));
       c.restore();
     }
-    const by = top + th - 18 - th * this.prog;
-    box(c, 0, by, 46, 36, 18, '#4fa8e8', { border: 3, borderColor: '#fff' });
-    text(c, `${Math.round(this.prog * 100)}%`, 23, by + 19, { size: 14, outline: false, shadow: 0 });
+    const by = top + th - 18 - th * Math.max(0, Math.min(1, this.prog));
+    box(c, 0, by, 46, 36, 18, this.beat ? '#ffb300' : '#4fa8e8', { border: 3, borderColor: '#fff' });
+    const label = this.beat ? '新' : `${Math.round(Math.max(0, Math.min(1, this.prog)) * 100)}%`;
+    text(c, label, 23, by + 19, { size: label.length > 2 ? 14 : 18, outline: false, shadow: 0 });
   }
 
   paintSpeedo() {
@@ -365,7 +343,7 @@ export class Hud {
     c.arc(0, 0, 50, a0, a0 + ARC_SPEED);
     c.strokeStyle = 'rgba(20, 35, 60, .45)';
     c.stroke();
-    const k = Math.min(1, Math.max(0, this.kmh) / 200);
+    const k = Math.min(1, Math.max(0, this.kmh) / SPEED_MAX);
     if (k > 0.005) {
       c.beginPath();
       c.arc(0, 0, 50, a0, a0 + ARC_SPEED * k);
@@ -418,19 +396,15 @@ export class Hud {
   setPhase(phase) {
     this.phase = phase;
     if (phase !== 'slide') {
-      this.chaseGap = null;
       this.combo = 0;
       this.feverLeft = 0;
       this.feverPct = 0;
       this.comboSig = '';
     }
-    if (phase === 'aim') this.hint('按住向下拉进金色完美区，松手发射！', 'pull');
-    else if (phase === 'slide') this.hint('左右转向 · 上推俯冲 · 下拉急刹 · 跳跃键短按跳/长按空翻', 'swipe');
+    if (phase === 'aim') this.hint('按住向下拉，拉进金色完美区松手发射！', 'pull');
+    else if (phase === 'slide') this.hint('左右拖动转向 · 踩加速带、吃金币、冲过反坡', 'swipe');
     else this.hint(null);
-    if (phase !== 'slide') {
-      this.joy(false);
-      this.setJumpPressed(false);
-    }
+    if (phase !== 'slide') this.joy(false);
     if (phase !== 'aim') this.setPower(0);
     this.refitHint();
     this.refresh();
@@ -457,15 +431,8 @@ export class Hud {
 
   update(run, startS) {
     const L = this.L;
-    const finishS = run.level.finishS;
-    const gap = run.level.avalanche && !run.finished ? Math.max(0, Math.round(run.s - run.avalancheS)) : null;
-    if (this.chaseGap !== gap) {
-      this.chaseGap = gap;
-      L.chase.visible = this.shown && this.phase === 'slide' && gap !== null;
-      L.chase.invalidate();
-    }
     // 滑行距离
-    const dist = Math.max(0, Math.round(Math.min(run.maxS, finishS) - startS)) + '米';
+    const dist = Math.max(0, Math.round(run.maxS - startS)) + '米';
     if (dist !== this.dist) {
       this.dist = dist;
       L.dist.invalidate();
@@ -476,12 +443,12 @@ export class Hud {
       this.kmh = kmh;
       L.speedo.invalidate();
     }
-    // 进度条
-    const prog = Math.max(0, Math.min(1, (run.s - startS) / (finishS - startS)));
-    const pct = Math.round(prog * 100);
-    if (pct !== this.pct) {
-      this.pct = pct;
+    // 纪录进度条：超过最远纪录后一直显示金色
+    const prog = Math.max(0, Math.round(run.maxS) - startS) / this.progressTarget();
+    const beat = prog > 1;
+    if (Math.abs(prog - this.prog) >= 0.01 || beat !== this.beat) {
       this.prog = prog;
+      this.beat = beat;
       L.progress.invalidate();
     }
     // 金币 / 小鱼干 / 护盾
@@ -520,32 +487,18 @@ export class Hud {
   }
 
   /**
-   * 显示/移动滑行摇杆（纯改图层位置，拖动过程 0 重绘 0 纹理上传）
+   * 显示/移动转向圆环（纯改图层位置，拖动过程 0 重绘 0 纹理上传）
    */
-  joy(on, cx = 0, cy = 0, kx = 0, ky = 0) {
+  joy(on, cx = 0, cy = 0, kx = 0) {
     const changed = this.joying !== on;
     this.joying = on;
     if (on) {
       this.L.joyRing.x = cx - 66;
       this.L.joyRing.y = cy - 66;
       this.L.joyKnob.x = cx + kx - 30;
-      this.L.joyKnob.y = cy + ky - 30;
+      this.L.joyKnob.y = cy - 30;
     }
     if (changed) this.refresh();
-  }
-
-  /** 跳跃键按下/松开高亮反馈 */
-  setJumpPressed(on) {
-    const next = !!on;
-    if (this.jumpPressed === next) return;
-    this.jumpPressed = next;
-    this.L.jumpBtn.invalidate();
-  }
-
-  /** 切换跳跃键左右位置后重新排版 */
-  relayoutJump() {
-    this.L.jumpBtn.layout(this.ui.size);
-    this.refresh();
   }
 
   toast(msg, cls = '') {
@@ -595,12 +548,10 @@ export class Hud {
     L.dist.visible = on;
     L.stats.visible = on;
     L.combo.visible = on && slide && (this.combo > 0 || this.feverLeft > 0);
-    L.chase.visible = on && slide && this.chaseGap !== null;
     L.progress.visible = on;
     L.power.visible = on && aim;
     L.speedo.visible = on && !aim;
     L.items.visible = on && ITEM_KEYS.some((k) => this.items[k].show);
-    L.jumpBtn.visible = on && slide && !!save.jumpBtn;
     L.joyRing.visible = L.joyKnob.visible = on && this.joying;
     L.hintText.visible = on && hinting;
     L.hintHand.visible = on && hinting;

@@ -1,14 +1,18 @@
-// 运行 node tools/check-progression.mjs：直接使用实际关卡，所有读写仅发生在内存中。
+// 运行 node tools/check-progression.mjs：存档迁移、升级曲线、奖励公式与经济节奏，所有读写仅发生在内存中。
+// 经济模拟直接调用游戏同款的物理与山体：每一局都真的从头滑到停不动为止。
 import assert from 'node:assert/strict';
 import {
-  PER_CHAPTER, SLING, SLING_TIERS, STARTER, UPGRADES, UPGRADE_KEYS,
-  getStats, recommendedLevel, runReward, slingTier, upgradeCost,
+  SLING_TIERS, STARTER, UPGRADES, UPGRADE_KEYS, MILESTONES, SLED_GEAR,
+  PHYS, getStats, runReward, slingTier, sledGear, upgradeCost,
 } from '../js/core/config.js';
-import { getLevel, LEVEL_COUNT } from '../js/core/levels.js';
+import { TARGET_START } from '../js/core/levels.js';
 import { platform } from '../js/platform/index.js';
+import { makeTrack, simulateRun } from './lib/endless.mjs';
 
 const coreKeys = ['sling', 'ski', 'handling'];
 const zero = { sling: 0, ski: 0, handling: 0, income: 0 };
+/** 缓坡上的巡航极速：摩擦越低、极速越高，它在任何坡度上都只会随升级变大（阻力系数本身不要求单调） */
+const cruise = (st) => (st.vCap * st.vCap * (0.12 - st.mu)) / (PHYS.refSlope - st.mu);
 
 /** 每次用独立模块实例模拟冷启动，走生产代码的读取、迁移和回写流程。 */
 async function checkMigration() {
@@ -23,53 +27,94 @@ async function checkMigration() {
     writes++;
     memory.set(name, value);
   };
-  /** 查询参数绕过模块缓存，重建全局 save。 */
-  const reload = async () => (await import(`../js/core/storage.js?boot=${++boot}`)).save;
+  /** 查询参数绕过模块缓存，得到一份全新的 storage 模块（它会在导入时读一次档）。 */
+  const reload = async () => await import(`../js/core/storage.js?boot=${++boot}`);
+  let mod;
+  const save = () => mod.save;
   try {
-    const fresh = await reload();
-    assert.equal(fresh.version, 4);
+    mod = await reload();
+    const fresh = save();
+    assert.equal(fresh.version, 5);
     assert.deepEqual(fresh.upgrades, zero);
     assert.equal(fresh.coins, STARTER.coins);
+    assert.equal(fresh.best, 0);
+    assert.equal(fresh.runs, 0);
+    assert.equal(fresh.totalDist, 0);
+    assert.deepEqual(fresh.milestones, []);
+    for (const legacy of ['stars', 'unlocked', 'current', 'jumpBtn', 'jumpSide']) assert.equal(legacy in fresh, false, `新存档不应再有 ${legacy}`);
     for (const version of [undefined, 1, 2]) {
       const old = {
-        version, coins: 739, current: 24, unlocked: 36, stars: { 1: 3 }, items: { magnet: 7 },
+        version, coins: 739, current: 24, unlocked: 36, stars: { 1: 3, 7: 2 }, jumpBtn: false, jumpSide: 'right', items: { magnet: 7 },
         upgrades: { sling: 2, ski: 10, handling: 4, income: 3 },
       };
       memory.set(key, JSON.stringify(old));
       writes = 0;
-      const first = await reload();
-      assert.equal(first.version, 4);
+      mod = await reload();
+      const first = save();
+      assert.equal(first.version, 5);
+      // 升级等级照旧等比换算；关卡制的字段整体退役，星星折成 legacyStars 留作外观解锁的凭据
       assert.deepEqual(first.upgrades, { sling: 20, ski: 100, handling: 40, income: 12 });
       assert.equal(first.coins, old.coins);
-      assert.equal(first.current, old.current);
-      assert.equal(first.unlocked, old.unlocked);
       assert.equal(first.items.magnet, 7);
-      assert.deepEqual(first.stars, old.stars);
+      assert.equal(first.legacyStars, 5);
+      assert.equal(first.best, 0);
+      for (const legacy of ['stars', 'unlocked', 'current', 'jumpBtn', 'jumpSide']) assert.equal(legacy in first, false, `${legacy} 应被移除`);
       assert.deepEqual(JSON.parse(memory.get(key)), first);
-      assert.deepEqual(await reload(), first);
+      mod = await reload();
+      assert.deepEqual(save(), first);
       assert.equal(writes, 1, '迁移只应回写一次');
     }
-    // v3（30/20 级制）平滑等比迁移到 v4（100/40 级制）
+    // v3（30/20 级制）平滑等比迁移到 100/40 级制
     memory.set(key, JSON.stringify({ version: 3, upgrades: { sling: 6, ski: 30, handling: 15, income: 10 } }));
-    assert.deepEqual((await reload()).upgrades, { sling: 20, ski: 100, handling: 50, income: 20 });
+    mod = await reload();
+    assert.deepEqual(save().upgrades, { sling: 20, ski: 100, handling: 50, income: 20 });
     // v4 的低等级不能再次放大，异常值也要安全截断
     memory.set(key, JSON.stringify({ version: 4, upgrades: { sling: 1, income: 2 } }));
-    assert.deepEqual((await reload()).upgrades, { ...zero, sling: 1, income: 2 });
+    mod = await reload();
+    assert.deepEqual(save().upgrades, { ...zero, sling: 1, income: 2 });
     memory.set(key, JSON.stringify({ version: 2, upgrades: { sling: -2, ski: 50, income: 11 } }));
-    assert.deepEqual((await reload()).upgrades, { ...zero, ski: 100, income: 40 });
+    mod = await reload();
+    assert.deepEqual(save().upgrades, { ...zero, ski: 100, income: 40 });
+    // 纪录相关字段：非法值兜底
+    memory.set(key, JSON.stringify({ version: 5, best: -3, totalDist: 'x', runs: 2.7, milestones: [300, 'bad'] }));
+    mod = await reload();
+    const fixed = save();
+    const { recordRun, distanceUnlocked } = mod;
+    assert.equal(fixed.best, 0);
+    assert.equal(fixed.totalDist, 0);
+    assert.equal(fixed.runs, 2);
+    assert.deepEqual(fixed.milestones, [300]);
+    // 一局入账：只有刷新纪录才返回 true，累计量每次都涨
+    assert.equal(recordRun(420, 30, 1.4), true);
+    assert.equal(fixed.best, 420);
+    assert.equal(recordRun(380, 22, 0.4), false);
+    assert.equal(fixed.best, 420);
+    assert.equal(fixed.runs, 4);
+    assert.equal(fixed.totalDist, 800);
+    assert.equal(fixed.topSpeed, 30);
+    assert.equal(fixed.longestAir, 1.4);
+    mod.persist();
+    assert.deepEqual((await import(`../js/core/storage.js?boot=${++boot}`)).save, fixed, '回写后再读应原样还原');
+    // 里程解锁：最远 420 米的玩家能领 300 米款，领不到 1000 米款；有老星星的存档也能领
+    assert.equal(distanceUnlocked({ needDist: 300 }), true);
+    assert.equal(distanceUnlocked({ needDist: 1000 }), false);
+    assert.equal(distanceUnlocked({}), true);
+    // 老存档里攒过 60 颗星的，凭星星照样能领 1000 米解锁款
+    fixed.legacyStars = 60;
+    assert.equal(distanceUnlocked({ needDist: 1000, legacyStars: 60 }), true);
   } finally {
     Object.assign(platform, { storageGet, storageSet });
   }
 }
 
-/** 逐级检查属性、上限、价格、外观门槛和每章的首尾推荐值。 */
+/** 逐级检查属性、上限、价格、外观门槛和部件解锁。 */
 function checkUpgrades() {
   for (const key of UPGRADE_KEYS) {
     const max = key === 'income' ? 40 : 100;
     assert.equal(UPGRADES[key].max, max);
     let previousCost = 0;
     for (let level = 0; level <= max; level++) {
-      assert.equal(slingTier(level, max), SLING_TIERS[Math.floor(level * 5 / max)]);
+      assert.equal(slingTier(level, max), SLING_TIERS[Math.floor((level * 5) / max)]);
       if (level === max) break;
       const cost = upgradeCost(key, level);
       assert.ok(cost > previousCost && cost % 5 === 0);
@@ -77,104 +122,109 @@ function checkUpgrades() {
     }
   }
   let prev = getStats(zero);
-  assert.equal(prev.launchMax, 16);
-  assert.equal(prev.vCap, 24);
+  assert.equal(prev.launchMax, 17);
+  assert.equal(prev.vCap, 26);
+  assert.equal(prev.mu, 0.085);
   assert.equal(prev.coinMul, 1);
+  assert.equal(prev.gear.size, 1);
+  let lastMin = 0;
+  for (const gear of SLED_GEAR) {
+    assert.ok(gear.min >= lastMin && gear.min <= 100 && gear.name && gear.perk, '部件按等级依次解锁');
+    lastMin = gear.min;
+    const st = getStats({ sling: gear.min, ski: gear.min, handling: gear.min });
+    assert.ok(st.gear.has(gear.id), `${gear.min} 级应解锁${gear.name}`);
+  }
   for (let level = 1; level <= 100; level++) {
     const stats = getStats({ sling: level, ski: level, handling: level, income: level });
     for (const field of ['launchMax', 'vCap', 'maxAngle', 'turnRate', 'grip', 'iceGrip']) {
       assert.ok(stats[field] > prev[field], `${field} 在 ${level} 级未提升`);
     }
-    assert.ok(stats.mu > 0 && stats.mu < prev.mu && stats.dragK > 0 && stats.dragK < prev.dragK);
+    assert.ok(stats.mu > 0 && stats.mu < prev.mu && stats.dragK > 0 && cruise(stats) > cruise(prev));
     assert.ok(stats.coinMul >= prev.coinMul && stats.coinMul <= 1.300001);
+    for (const id of prev.gear) assert.ok(stats.gear.has(id), '已解锁的部件不会丢');
     prev = stats;
   }
-  assert.equal(prev.launchMax, 40);
-  assert.equal(prev.vCap, 48);
+  assert.ok(Math.abs(prev.launchMax - 32 * 1.04) < 1e-9, '满级弹射 32 米/秒，再算上凤凰之翼的 4%');
+  assert.equal(prev.vCap, 36);
+  assert.ok(prev.mu < 0.02, '满级摩擦应低于 0.02');
   assert.ok(Math.abs(prev.coinMul - 1.3) < 1e-6);
-  assert.equal(recommendedLevel(1), 0);
-  assert.equal(recommendedLevel(LEVEL_COUNT), 100);
+  assert.equal(sledGear(100).next, null);
 }
 
-/** 分开核对失败、通关、重玩、新星、完美落地及倍率上限，防止漏算或重复取整。 */
+/** 分开核对里程、拾取、表现、纪录奖励与倍率上限，防止漏算或重复取整。 */
 function checkRewards() {
-  const run = { dist: 501, coinCount: 30, fishCount: 1, id: 8, newStars: 1 };
-  assert.equal(runReward(run), 172);
-  assert.equal(runReward({ ...run, perfectCount: 2 }), 202);
-  const finish = { ...run, finished: true, perfectCount: 2 };
-  assert.equal(runReward(finish), 285);
-  assert.equal(runReward({ ...finish, newStars: 0 }), 265);
-  assert.equal(runReward({ ...finish, coinMul: 1.0075 }), 287);
-  assert.equal(runReward({ ...finish, coinMul: 9 }), 371);
-}
-
-/** 主线由 levels.js 的 rewards 从 26 米起每 5 米放一枚；同位置桥面金币不重复计入主线。 */
-function stageBudget(id) {
-  const level = getLevel(id);
-  const positions = new Set(level.coins.map((coin) => coin.s));
-  let main = 0;
-  for (let pos = 26; pos < level.finishS; pos += 5) {
-    if (positions.has(pos)) main++;
+  const run = { dist: 500, coinCount: 30, fishCount: 1, perfectCount: 2, gateCount: 3, maxCombo: 4, airTime: 2.5 };
+  // 150 + 60 + 14 + 12 + 15 + 12 + 10 = 273
+  assert.equal(runReward(run), 273);
+  assert.equal(runReward({ ...run, record: true }), 313);
+  assert.equal(runReward({ ...run, record: true, coinMul: 1.3 }), 407);
+  assert.equal(runReward({ ...run, record: true, coinMul: 9 }), 407);
+  assert.equal(runReward({ ...run, record: true, coinMul: 1.3, skillCoinMul: 1.08 }), 439);
+  assert.equal(runReward({}), 0);
+  let last = 0;
+  for (const m of MILESTONES) {
+    assert.ok(m.at > last && m.coins > 0);
+    last = m.at;
   }
-  assert.ok(main > 0, `第 ${id} 关主线金币布局已变，请更新取样规则`);
-  return { id, dist: Math.round(level.finishS - SLING.startS), main, all: level.coins.length };
+  assert.equal(MILESTONES[0].at, TARGET_START, '第一个里程碑就是 0 级的目标距离');
 }
 
-/** 核心轮流补短板；均衡每轮追加一次收入，收入先行按区间买收入。 */
-function nextPurchase(strategy, upgrades, id) {
-  const lowest = Math.min(...coreKeys.map((key) => upgrades[key]));
-  const band = Math.ceil(id / 25);
-  const incomeTarget = strategy === '收入先行' ? band : strategy === '四项均衡' ? Math.floor(lowest * 0.4) : 0;
-  if (upgrades.income < Math.min(incomeTarget, UPGRADES.income.max)) return 'income';
-  return coreKeys.find((key) => upgrades[key] === lowest && lowest < UPGRADES[key].max);
-}
-
-/** 每关只通关一次，先检查开跑条件再结算，不借用本关奖励、签到、任务或道具。 */
-function simulate(stages, strategy, profile) {
-  const upgrades = { ...zero };
-  const milestones = [];
+/**
+ * 经济节奏：从新档出发，一直玩到四项全部升满。
+ * 每局真的用物理模拟滑一遍（沿引导线的机器人），收入按游戏同款公式结算，然后买得起哪项升哪项。
+ */
+function economy() {
+  const { mountain, track } = makeTrack('snow');
   let coins = STARTER.coins;
-  let maxAt = 0;
-  for (const stage of stages) {
-    const { id, dist } = stage;
-    const lowest = Math.min(...coreKeys.map((key) => upgrades[key]));
-    const context = `${profile.name} / ${strategy} / 第 ${id} 关`;
-    assert.ok(lowest >= recommendedLevel(id), `${context} 开跑仅 ${lowest} 级，未达推荐 ${recommendedLevel(id)}`);
-    if (id % 100 === 0) milestones.push(lowest);
-    const earned = runReward({
-      dist, id, finished: true, coinCount: Math.floor(stage[profile.pool] * profile.rate),
-      fishCount: profile.fish, newStars: profile.fish, perfectCount: profile.perfect,
-      coinMul: getStats(upgrades).coinMul,
+  const upg = { ...zero };
+  let best = 0;
+  let firstBuy = 0;
+  let playTime = 0;
+  const claimed = new Set();
+  const reached = {};
+  let runs = 0;
+  while (runs < 600 && UPGRADE_KEYS.some((k) => upg[k] < UPGRADES[k].max)) {
+    const stats = getStats(upg);
+    const r = simulateRun(mountain, track, upg);
+    assert.equal(r.reason, 'stop');
+    const record = r.dist > best;
+    if (record) best = r.dist;
+    let earned = runReward({
+      dist: r.dist, record, coinCount: r.coins, fishCount: r.fish, perfectCount: r.perfect, gateCount: r.gates,
+      maxCombo: r.maxCombo, airTime: r.air, coinMul: stats.coinMul,
     });
-    assert.ok(Number.isInteger(earned) && earned > 0, context);
-    coins += earned;
-    while (true) {
-      const key = nextPurchase(strategy, upgrades, id);
-      if (!key) break;
-      const price = upgradeCost(key, upgrades[key]);
-      if (coins < price) break;
-      coins -= price;
-      upgrades[key]++;
+    for (const m of MILESTONES) {
+      if (r.dist >= m.at && !claimed.has(m.at)) {
+        claimed.add(m.at);
+        earned += m.coins;
+      }
     }
-    if (!maxAt && coreKeys.every((key) => upgrades[key] === UPGRADES[key].max)) maxAt = id;
+    coins += earned;
+    playTime += r.time;
+    runs++;
+    // 买得起就买，永远先买最便宜的一项
+    for (;;) {
+      const options = UPGRADE_KEYS.filter((k) => upg[k] < UPGRADES[k].max).sort((a, b) => upgradeCost(a, upg[a]) - upgradeCost(b, upg[b]));
+      if (!options.length || coins < upgradeCost(options[0], upg[options[0]])) break;
+      coins -= upgradeCost(options[0], upg[options[0]]);
+      upg[options[0]]++;
+      if (!firstBuy) firstBuy = runs;
+    }
+    for (const level of [10, 25, 50, 75, 100]) if (!reached[level] && coreKeys.every((k) => upg[k] >= level)) reached[level] = runs;
   }
-  assert.equal(upgrades.income, strategy === '只升核心' ? 0 : UPGRADES.income.max);
-  console.log(`${profile.name} ${strategy} | 每百关最低级 ${milestones.join('/')} | 核心满级关 ${maxAt} | 余额 ${coins}`);
+  assert.ok(UPGRADE_KEYS.every((k) => upg[k] === UPGRADES[k].max), `${runs} 局后仍没升满`);
+  assert.ok(firstBuy <= 3, `第 ${firstBuy} 局才买到第一次升级（应在 3 局以内）`);
+  const total = runs;
+  assert.ok(total >= 60 && total <= 400, `升满用了 ${total} 局，超出 60~400 局的设计区间`);
+  for (const level of [10, 25, 50, 75, 100]) assert.ok(reached[level], `没有记录到三项都达到 ${level} 级的局数`);
+  for (let i = 1; i < [10, 25, 50, 75, 100].length; i++) assert.ok(reached[[10, 25, 50, 75, 100][i]] >= reached[[10, 25, 50, 75, 100][i - 1]]);
+  const hours = playTime / 3600;
+  assert.ok(hours >= 1.5 && hours <= 12, `纯滑行时长 ${hours.toFixed(1)} 小时，超出 1.5~12 小时的设计区间`);
+  console.log(`经济：新档 ${STARTER.coins} 金币出发，三项同级到达 10/25/50/75/100 级分别用了 ${[10, 25, 50, 75, 100].map((l) => reached[l]).join('/')} 局，全部升满共 ${total} 局（纯滑行约 ${hours.toFixed(1)} 小时）；最远一局 ${best} 米，里程碑 ${claimed.size}/${MILESTONES.length}。`);
 }
 
 await checkMigration();
 checkUpgrades();
 checkRewards();
-console.log('存档迁移、升级属性、品阶、单局奖励通过');
-
-// 实测主线下限不依赖鱼干、完美落地或额外路线；全图高收集率用于检查收入上界。
-const stages = Array.from({ length: LEVEL_COUNT }, (_, index) => stageBudget(index + 1));
-const distances = stages.map((stage) => stage.dist);
-console.log(`实际 ${LEVEL_COUNT} 关，滑行距离 ${Math.min(...distances)}～${Math.max(...distances)} 米`);
-for (const profile of [
-  { name: '主线30%', pool: 'main', rate: 0.3, fish: 0, perfect: 0 },
-  { name: '主线37.5%', pool: 'main', rate: 0.375, fish: 1, perfect: 1 },
-  { name: '全图45%', pool: 'all', rate: 0.45, fish: 1, perfect: 1 },
-]) {
-  for (const strategy of ['只升核心', '四项均衡', '收入先行']) simulate(stages, strategy, profile);
-}
+console.log('存档迁移、升级属性、部件解锁、奖励公式通过');
+economy();

@@ -10,71 +10,58 @@ export const deg = (d) => (d * Math.PI) / 180;
 /** 物理常量（与升级无关的部分） */
 export const PHYS = {
   G: 9.8, // 重力加速度
-  refSlope: 0.17, // 参考坡度：在这个坡度上，猫的极限速度 = vCap
-  carveK: 0.55, // 侧身转弯时的额外减速系数（角度越大减速越多）
+  refSlope: 0.17, // 参考坡度：空气阻力按“在这个坡度上的极速 = vCap”标定
+  vLimit: 74, // 速度硬上限（约 266 千米/小时），只在极端俯冲时兜底
+  carveK: 0.16, // 侧身转弯时的额外减速系数。圆滑盆没有刃，转弯本身几乎不损失速度，只按侧身角轻微扣一点
   airSteer: 0.3, // 空中转向能力（相对地面的比例）
-  hitSlow: 0.45, // 撞到障碍后速度保留比例
+  hitSlow: 0.5, // 撞到障碍后速度保留比例
   stumbleTime: 0.7, // 撞击后踉跄时长
-  fenceSlow: 0.85, // 贴着护栏滑行时，每秒的速度保留比例
-  stopSpeed: 0.35, // 低于这个速度持续 stopHold 秒，判定“停下来了”
-  stopHold: 0.9,
+  fenceSlow: 0.85, // 蹭到赛道边缘雪堆时，每秒的速度保留比例
+  stopSpeed: 3, // 速度见底（坡缓得抵不过摩擦，或者趴在反坡上），而且接下来一小段也加速不起来：持续 stopHold 秒判定“停下来了”
+  stopHold: 0.6,
   deepSnowMu: 0.3, // 深雪额外摩擦
   iceMuScale: 0.3, // 冰面摩擦倍率（越小越滑）
   iceTurnScale: 0.4, // 冰面转向能力倍率
-  boostAdd: 8, // 加速带一次增加的速度
-  boostCapScale: 1.35, // 加速带允许超过极限速度的倍率
-  rampVyScale: 0.38, // 跳台：竖直起跳速度 = 速度 * 该系数 + rampVyBase
-  rampVyBase: 1.5,
-  rampVyMax: 9, // 跳台起跳竖直速度上限：速度极快时也不会飞出几百米、越过后面的路段
+  boostAdd: 4, // 加速带至少增加的速度（米/秒）；再按当前速度加成 boostPct，取两者较大值
+  boostPct: 0.08, // 加速带按当前速度的加成比例
+  boostCapScale: 1.3, // 加速带允许超过极速 vCap 的倍率
+  rampVyScale: 0.36, // 跳台：竖直起跳速度 = 速度 * 该系数 + rampVyBase
+  rampVyBase: 1.2,
+  rampVyMax: 11, // 跳台起跳竖直速度上限：速度极快时也不会飞出几百米
   rampHeight: 1.4, // 跳台最高点高度（起跳从这个高度开始）
-  catRadius: 0.5, // 猫的碰撞半径
-  coinRadius: 1.3, // 金币拾取半径
-  fishRadius: 1.9, // 鱼干拾取半径（鱼干比金币大；后期速度三四十米每秒，窗口太窄的话根本吃不到）
+  catRadius: 0.6, // 滑盆的碰撞半径
+  coinRadius: 1.5, // 金币拾取半径
+  fishRadius: 2.0, // 鱼干拾取半径
   magnetRadius: 8, // 磁铁吸附半径
-  finishBrake: 2.5, // 过终点后的刹车摩擦
   crestMinV: 9, // 冲过坡顶时，速度高于此值才可能腾空
   crestK: 1.0, // 坡顶腾空判定：v² × 地面弯曲度 > crestK × G 时离地
-  // —— 进阶物理与操作参数 ——
   centrifugalK: 0.22, // 弯道离心力系数（柔和体现压弯张力）
   centrifugalMax: 3.8, // 离心横向加速度上限（m/s²）
   camberMax: 0.65, // 弯道外侧自然抬高上限（m）
   skidK: 0.65, // 侧滑角 |a - m| 带来的刻雪阻力系数
-  tuckDragScale: 0.68, // 抱团俯冲时的空气阻力倍率
-  tuckAccel: 2.8, // 抱团俯冲额外加速（m/s²）
-  tuckTurnScale: 0.72, // 抱团俯冲时转向幅度倍率
-  brakeMu: 0.34, // 急刹刻雪额外摩擦
-  brakeCarveMul: 1.5, // 急刹时侧滑减速倍率
-  ollieVy: 5.4, // 主动起跳竖直速度（m/s）
-  coyoteTime: 0.12, // 离地后允许补跳的宽容时间（s）
-  jumpBuffer: 0.12, // 落地前提前按跳的输入缓冲（s）
-  trickSpinRate: 7.4, // 空中横转特技角速度（rad/s）
-  flipSpinRate: 8.6, // 长按跳跃键空翻旋转角速度（rad/s）
-  trickBoost: 3.0, // 每次空中特技/空翻成功落地加速（m/s）
   perfectBoost: 2.0, // 完美落地爆发加速（m/s）
   gateBoost: 2.4, // 穿过旗门速度奖励（m/s）
   nearMissDist: 1.85, // 擦边闪避判定距离（m）
   nearMissSpeed: 16, // 触发擦边闪避的最低速度（m/s）
   glanceRatio: 0.68, // 横向偏离比大于此值判定为擦边蹭雪而非正面硬撞
   glanceSlow: 0.84, // 擦边速度保留比例
-  feverNeed: 5, // 触发心流极速所需连击能量
-  feverTime: 4.0, // 心流极速持续时长（s）
-  feverAccel: 4.2, // 心流极速额外加速度（m/s²）
-  feverCapScale: 1.18, // 心流极速极速倍率
+  feverNeed: 5, // 触发心流极速所需连击能量（穿旗门 / 吃鱼干 / 极限擦身各 +1）
+  feverTime: 4.0, // 心流极速持续时长（s）：期间雪面零摩擦、金币翻倍
   perfectLaunchLow: 0.85, // 弹弓甜点区下限
   perfectLaunchHigh: 0.98, // 弹弓甜点区上限
   perfectLaunchBoost: 1.12, // 完美弹射初速倍率
 };
 
-/** 滑行摇杆参数（单位：屏幕像素） */
+/** 滑行摇杆参数（单位：屏幕像素）。只有左右两个方向：左右拖动 = 转向 */
 export const JOY = {
   radius: 56, // 圆环半径：手指偏离中心这么远 = 打满方向
-  dead: 0.06, // 死区比例：防止手指轻微抖动导致猫乱晃
+  dead: 0.06, // 死区比例：防止手指轻微抖动导致乱晃
 };
 
 /** 弹弓发射参数 */
 export const SLING = {
-  startS: 12, // 猫在起点的位置（沿赛道，弹弓两根桩也在这里；前面留出相机的位置）
-  maxPullBack: 4, // 拉满时猫往后退的距离
+  startS: 12, // 滑盆在起点的位置（沿赛道，弹弓两根桩也在这里；前面留出相机的位置）
+  maxPullBack: 4, // 拉满时往后退的距离
   maxAim: deg(28), // 最大瞄准偏角
   minPower: 0.12, // 低于这个力度松手 = 取消发射
 };
@@ -87,17 +74,21 @@ export const ITEM_FX = {
   magnetTime: 15, // 磁铁持续时间
 };
 
-/** 核心三项每章各升两级（50章共100级），收入独立成长，每级多得 0.75%，最多多得 30%。 */
+/** 核心三项各 100 级，收入独立成长，每级多得 0.75%，最多多得 30%。 */
 const CORE_MAX = 100;
 const INCOME_MAX = 40;
 const INCOME_STEP = 0.0075;
 
-/** 四项永久升级的定义：起价、每级固定涨价和后期的二次增量（适配 1000 关 50 章长线成长）。 */
+/**
+ * 四项永久升级：起价、每级固定涨价和二次增量。
+ * 没有关卡之后，升级直接决定“这一局能滑多远”：
+ *   弹弓 = 起步动能（距离 ∝ 初速²），滑盆 = 摩擦/风阻/部件，操控 = 少刮雪少撞墙。
+ */
 export const UPGRADES = {
-  sling: { name: '弹弓', desc: '发射速度更快', max: CORE_MAX, baseCost: 300, step: 14, curve: 0.22 },
-  ski: { name: '雪橇', desc: '更滑、极速更高', max: CORE_MAX, baseCost: 300, step: 14, curve: 0.22 },
-  handling: { name: '操控', desc: '转向更灵敏', max: CORE_MAX, baseCost: 280, step: 14, curve: 0.22 },
-  income: { name: '收入', desc: '金币倍率提升', max: INCOME_MAX, baseCost: 260, step: 34, curve: 0 },
+  sling: { name: '弹弓', desc: '发射初速更高', max: CORE_MAX, baseCost: 100, step: 7, curve: 0.12 },
+  ski: { name: '滑盆', desc: '更滑、极速更高', max: CORE_MAX, baseCost: 100, step: 7, curve: 0.12 },
+  handling: { name: '操控', desc: '转向更灵敏', max: CORE_MAX, baseCost: 90, step: 7, curve: 0.12 },
+  income: { name: '收入', desc: '金币倍率提升', max: INCOME_MAX, baseCost: 150, step: 26, curve: 0 },
 };
 export const UPGRADE_KEYS = ['sling', 'ski', 'handling', 'income'];
 
@@ -108,105 +99,145 @@ export const UPGRADE_KEYS = ['sling', 'ski', 'handling', 'income'];
  */
 export function upgradeCost(key, lvl) {
   const { baseCost, step, curve } = UPGRADES[key];
-  // 按 50 章 1000 关预算平滑涨价，保证不反复刷关也能跟上推荐等级。
   return Math.round((baseCost + step * lvl + curve * lvl * lvl) / 5) * 5;
 }
 
-/** 关卡总数（1~1000 关平铺） */
-export const LEVEL_COUNT = 1000;
-/** 每隔多少关切换一套雪道主题背景（用于地图视觉轮换，不强制按章节分组） */
-export const PER_CHAPTER = 10;
-
-/** 本关开跑前的三项统一推荐等级：1~1000 关从 0 级平滑升至 100 级，全程无跳级。 */
-export function recommendedLevel(id) {
-  const index = Math.max(0, Math.min(LEVEL_COUNT - 1, Math.floor(id) - 1));
-  return Math.min(CORE_MAX, Math.floor((index * CORE_MAX) / (LEVEL_COUNT - 1)));
-}
-
-/** 根据地图皮肤 ID 取得雪道与天空主题（全关卡统一适配玩家所选地图） */
+/** 根据地图皮肤 ID 取得雪道与天空主题（整座雪山跟随玩家所选地图换外观） */
 export function getMapSkin(id) {
   return MAP_SKINS.find((m) => m.id === id) || MAP_SKINS[0];
 }
 
-export function themeForLevel(id, mapId = null) {
-  if (mapId) return getMapSkin(mapId);
-  return MAP_SKINS[0];
+/**
+ * 滑盆部件：跟着“滑盆”升级逐个解锁，每个部件既是看得见的外观，也是一项被动。
+ *   min 达到该等级自动装上（config.sledGear 负责换算）
+ */
+export const SLED_GEAR = [
+  { min: 0, id: 'tub', name: '原型滑盆', perk: '圆底滑盆，说走就走' },
+  { min: 8, id: 'rail', name: '扶手', perk: '转向 +12%，撞击掉速更少' },
+  { min: 20, id: 'fairing', name: '导流罩', perk: '风阻 -12%，轻微滑翔' },
+  { min: 34, id: 'wings', name: '飞翼', perk: '腾空滑翔，飞得更远' },
+  { min: 50, id: 'runners', name: '钛合金滑刃', perk: '雪面摩擦 -12%' },
+  { min: 66, id: 'pods', name: '推进挂架', perk: '加速带与火箭效果 +35%' },
+  { min: 84, id: 'ring', name: '磁力护环', perk: '拾取范围 +2.5 米，蹭边更轻' },
+  { min: 100, id: 'phoenix', name: '凤凰之翼', perk: '滑翔与流线全面强化' },
+];
+
+/**
+ * 按滑盆升级等级取已解锁的部件
+ * @param {number} lvl 滑盆等级
+ * @param {number} max 满级等级
+ * @returns {{ids:Set<string>, list:Array<object>, next:object|null}} 已解锁的部件 id、列表，以及下一个还没解锁的部件
+ */
+export function sledGear(lvl, max = CORE_MAX) {
+  const list = SLED_GEAR.filter((g) => g.min <= lvl);
+  const next = SLED_GEAR.find((g) => g.min > lvl) || null;
+  return { ids: new Set(list.map((g) => g.id)), list, next };
 }
 
 /**
- * 根据升级等级与已装备角色/雪橇技能，换算出本局实际使用的手感参数
+ * 根据升级等级与已装备角色/滑盆技能，换算出本局实际使用的手感参数
  * @param {{sling:number, ski:number, handling:number, income?:number}} upg
  * @param {string|null} [catId] 已装备角色 ID（省略时不计角色技能，保持基准模拟一致）
- * @param {string|null} [skiId] 已装备雪橇 ID（省略时不计雪橇技能）
+ * @param {string|null} [skiId] 已装备滑盆外观 ID（省略时不计外观技能）
  */
 export function getStats(upg, catId = null, skiId = null) {
-  // 以满级比例平滑插值，保留原操控手感和摩擦端点；模拟器可以省略收入。
-  const sling = upg.sling / CORE_MAX;
-  const ski = upg.ski / CORE_MAX;
-  const handling = upg.handling / CORE_MAX;
+  // 以满级比例平滑插值；模拟器可以省略收入和外观技能。
+  const part = (v) => Math.max(0, Math.min(1, (v || 0) / CORE_MAX));
+  const sling = part(upg.sling);
+  const ski = part(upg.ski);
+  const handling = part(upg.handling);
   const income = Math.min(UPGRADES.income.max, Math.max(0, upg.income ?? 0));
   const cb = (catId && CAT_SKINS.find((c) => c.id === catId)?.bonus) || null;
   const sb = (skiId && SKI_SKINS.find((s) => s.id === skiId)?.bonus) || null;
   const mul = (k) => (cb?.[k] ?? 1) * (sb?.[k] ?? 1);
   const add = (k) => (cb?.[k] ?? 0) + (sb?.[k] ?? 0);
+  const gear = sledGear(upg.ski || 0).ids;
+  const has = (id) => gear.has(id);
 
-  const mu = Math.max(0.015, (0.07 - ski * 0.045) * mul('muScale')); // 雪面摩擦系数
-  const vCap = (24 + ski * 24) * mul('vCapMul'); // 极限速度（在参考坡度上）
+  let mu = Math.max(0.014, (0.085 - ski * 0.065) * mul('muScale')); // 雪面摩擦系数：木盆 0.085 → 满级 0.02（滑盆升级的主要价值就在这里）
+  if (has('runners')) mu *= 0.88;
+  const vCap = (26 + ski * 10) * mul('vCapMul'); // 参考坡度上的极速（26→36 米/秒）
   // 空气阻力系数：保证在参考坡度上 重力分量 - 摩擦 = 阻力 时，速度正好是 vCap
-  const dragK = (PHYS.G * (PHYS.refSlope - mu)) / (vCap * vCap);
+  let dragK = (PHYS.G * Math.max(0.01, PHYS.refSlope - mu)) / (vCap * vCap);
+  if (has('fairing')) dragK *= 0.88;
+  if (has('phoenix')) dragK *= 0.92;
+  let launchMax = (17 + sling * 15) * mul('launchMul'); // 拉满弹弓的发射速度（17→32 米/秒）
+  if (has('phoenix')) launchMax *= 1.04;
+  let turnRate = (6.5 + handling * 4.5) * mul('turnMul');
+  let grip = (18 + handling * 12) * mul('gripMul');
+  if (has('rail')) {
+    turnRate *= 1.12;
+    grip *= 1.12;
+  }
   const glanceKeep = Math.max(cb?.glanceKeep ?? 0, sb?.glanceKeep ?? 0);
   return {
-    launchMax: (16 + sling * 24) * mul('launchMul'), // 拉满弹弓的发射速度
+    launchMax,
     mu,
     vCap,
     dragK,
     maxAngle: deg(34 + handling * 20), // 最大侧身角
     // 转身速度（弧度/秒）：约 0.1 秒就能从正中转到最大角度，保证“跟手”
-    turnRate: (6.5 + handling * 4.5) * mul('turnMul'),
-    grip: (18 + handling * 12) * mul('gripMul'), // 抓地力（运动方向追随朝向的速度，越大越不拖泥带水）
+    turnRate,
+    grip, // 抓地力（运动方向追随朝向的速度，越大越不拖泥带水）
     iceGrip: (1.4 + handling * 2.5) * mul('iceGripMul'), // 冰面抓地力
     coinMul: 1 + income * INCOME_STEP, // 升级收入金币倍率
-    skillCoinMul: 1 + add('coinBonus'), // 角色/雪橇被动金币加成
+    skillCoinMul: 1 + add('coinBonus'), // 角色/滑盆被动金币加成
     deepScale: mul('deepScale'), // 深雪阻力倍率
-    tuckMul: mul('tuckMul'), // 抱团俯冲加速倍率
-    jumpMul: mul('jumpMul'), // 主动起跳高度倍率
-    trickMul: mul('trickMul'), // 空中特技落地加速倍率
+    glide: Math.min(0.55, (has('wings') ? 0.28 : 0) + (has('fairing') ? 0.06 : 0) + (has('phoenix') ? 0.12 : 0)) * mul('glideMul'), // 滑翔系数：空中重力的削减比例
+    airDragMul: (has('wings') ? 0.8 : 1) * (has('phoenix') ? 0.9 : 1), // 空中阻力倍率
+    boostMul: (has('pods') ? 1.35 : 1) * mul('boostMul'), // 加速带/火箭倍率
+    hitKeep: Math.min(0.86, PHYS.hitSlow + (has('rail') ? 0.12 : 0)), // 撞击后速度保留比例
+    fenceKeep: has('ring') ? 0.93 : PHYS.fenceSlow, // 蹭边后每秒速度保留比例
     perfMul: mul('perfMul'), // 完美落地加速倍率
-    magnetAdd: add('magnetAdd'), // 常驻磁吸半径增量（米）
+    magnetAdd: add('magnetAdd') + (has('ring') ? 2.5 : 0), // 常驻磁吸半径增量（米）
     comboAdd: add('comboAdd'), // 连击保持时间增量（秒）
     feverAdd: add('feverAdd'), // 心流极速持续时长增量（秒）
     feverStep: add('feverStep'), // 心流触发所需连击减少量
     startShield: !!(cb?.startShield || sb?.startShield), // 开局自带护盾
     glanceKeep, // 擦边速度保留覆写（0 表示用默认值）
+    gear, // 已解锁的滑盆部件
   };
 }
 
 /** 结算金币规则 */
 export const REWARD = {
-  perMeter: 0.2, // 每米距离
+  perMeter: 0.3, // 每米距离
   coinValue: 2, // 每枚金币
-  fishValue: 12, // 每条鱼干
-  perfectValue: 15, // 每次完美落地
-  trickValue: 16, // 每次空中特技
-  gateValue: 6, // 每次穿过旗门
-  comboValue: 4, // 最高连击奖励系数
-  finishBase: 60, // 过关基础奖励
-  finishPerLevel: 0.35, // 1~1000 关平滑成长，避免后期金币通胀过快
-  firstStarBonus: 20, // 每颗“新获得”的星额外奖励
+  fishValue: 14, // 每条鱼干
+  perfectValue: 6, // 每次完美落地
+  gateValue: 5, // 每次穿过旗门
+  comboValue: 3, // 最高连击奖励系数
+  airPerSec: 4, // 腾空时长奖励：每飞 1 秒
+  recordBonus: 40, // 刷新最远纪录的一次性奖励
 };
 
-/** 计算单局实际入账金币，不修改存档。中途结束仍保留里程、拾取和完美落地奖励。 */
+/**
+ * 里程里程碑：第一次滑到该距离时发放一次性金币奖励（不乘倍率）。
+ * 三项同步满级大约停在 4500~5500 米；更远的几档留给皮肤、道具和走线的上限。
+ */
+export const MILESTONES = [
+  { at: 300, coins: 120 },
+  { at: 600, coins: 200 },
+  { at: 1000, coins: 320 },
+  { at: 1500, coins: 450 },
+  { at: 2200, coins: 650 },
+  { at: 3200, coins: 900 },
+  { at: 4500, coins: 1300 },
+  { at: 6500, coins: 1900 },
+  { at: 9000, coins: 2800 },
+  { at: 13000, coins: 4000 },
+];
+
+/** 计算单局实际入账金币，不修改存档。里程碑奖励由结算流程另行发放。 */
 export function runReward({
-  dist = 0, coinCount = 0, fishCount = 0, finished = false, id = 1, newStars = 0,
-  perfectCount = 0, trickCount = 0, gateCount = 0, maxCombo = 0, coinMul = 1, skillCoinMul = 1,
+  dist = 0, coinCount = 0, fishCount = 0, perfectCount = 0, gateCount = 0, maxCombo = 0,
+  airTime = 0, record = false, coinMul = 1, skillCoinMul = 1,
 }) {
-  const earned = dist * REWARD.perMeter + coinCount * REWARD.coinValue +
-    fishCount * REWARD.fishValue + perfectCount * REWARD.perfectValue +
-    trickCount * REWARD.trickValue + gateCount * REWARD.gateValue +
-    maxCombo * REWARD.comboValue;
-  // 新星只在完成关卡时结算，重玩时由调用方传入本次新增星数。
-  const bonus = finished ? REWARD.finishBase + id * REWARD.finishPerLevel + newStars * REWARD.firstStarBonus : 0;
-  // 全部奖励合计后只乘一次收入倍率、取整一次；角色/雪橇技能金币加成叠乘在后。
+  const earned = dist * REWARD.perMeter + coinCount * REWARD.coinValue + fishCount * REWARD.fishValue +
+    perfectCount * REWARD.perfectValue + gateCount * REWARD.gateValue + maxCombo * REWARD.comboValue +
+    airTime * REWARD.airPerSec;
+  const bonus = record ? REWARD.recordBonus : 0;
+  // 全部奖励合计后只乘一次收入倍率、取整一次；角色/滑盆技能金币加成叠乘在后。
   const multiplier = Math.min(1 + UPGRADES.income.max * INCOME_STEP, Math.max(1, coinMul)) * Math.max(1, skillCoinMul);
   return Math.max(0, Math.round((earned + bonus) * multiplier));
 }
@@ -226,11 +257,12 @@ export const ITEM_KEYS = ['rocket', 'shield', 'magnet'];
  *           redpanda 小熊猫 | bunny 兔子 | hamster 仓鼠 | fox 小狐狸 | mushroom 香菇仔
  *   body    主毛色；point 第二配色（暹罗猫是脸/耳/爪/尾的重点色，其它物种是斑纹/肚皮/四肢等）
  *   scarf   围巾颜色；acc 配饰（scarf=只戴围巾）；hat 帽子/耳罩颜色；stripes 山猫纹
- *   price 为金币价格；needStars 表示需要累计星星解锁（不能购买）
+ *   price 为金币价格；needDist 表示需要单局滑到对应米数才能解锁（不能购买）
+ *   legacyStars 老存档的星星数量也计入解锁（关卡制的纪念星不再增长）
  *   jacket / pants 滑雪服的颜色（夹克 / 长裤）；下摆、前襟、袖口统一是奶油色
  */
 export const CAT_SKINS = [
-  // —— 免费 / 金币 / 星星解锁（8 款）——
+  // —— 免费 / 金币 / 里程解锁（8 款）——
   { id: 'seal', name: '经典海豹色', species: 'siamese', body: 0xf3e5cc, point: 0x3b2a20, acc: 'goggles', scarf: 0xe53935, jacket: 0x36b2ea, pants: 0x456580, price: 0 },
   { id: 'choco', name: '巧克力色', species: 'siamese', body: 0xf7eddc, point: 0x6e4630, acc: 'beanie', scarf: 0x43a047, hat: 0x7e57c2, jacket: 0x7e57c2, pants: 0x37474f, price: 500 },
   { id: 'orange', name: '橘猫', species: 'tabby', body: 0xf5a34a, point: 0xc8621c, acc: 'beanie', scarf: 0x1e88e5, hat: 0x26c6da, jacket: 0x26c6da, pants: 0x37474f, price: 650 },
@@ -246,7 +278,7 @@ export const CAT_SKINS = [
   },
   {
     id: 'champ', name: '冠军猫', species: 'siamese', body: 0xf3e5cc, point: 0x3b2a20, acc: 'helmet', scarf: 0xffc107, jacket: 0x37474f, pants: 0x263238,
-    price: 0, needStars: 75, skill: '冠军光环', skillShort: '极速+5%', skillDesc: '极速提升 5%，结算金币额外 +8%', bonus: { vCapMul: 1.05, coinBonus: 0.08 },
+    price: 0, needDist: 1500, legacyStars: 75, skill: '冠军光环', skillShort: '极速+5%', skillDesc: '极速提升 5%，结算金币额外 +8%', bonus: { vCapMul: 1.05, coinBonus: 0.08 },
   },
   // —— 高级钻石角色（7 款，附带专属被动技能）——
   {
@@ -255,11 +287,11 @@ export const CAT_SKINS = [
   },
   {
     id: 'redpanda', name: '小熊猫', species: 'redpanda', body: 0xc4501b, point: 0x3a1f15, acc: 'scarf', scarf: 0x43a047, jacket: 0x66bb6a, pants: 0x37474f,
-    price: 0, diamondPrice: 60, skill: '轻盈腾跃', skillShort: '起跳+10%', skillDesc: '主动起跳 +10%，空中特技落地加速 +12%', bonus: { jumpMul: 1.1, trickMul: 1.12 },
+    price: 0, diamondPrice: 60, skill: '轻盈滑翔', skillShort: '滑翔+25%', skillDesc: '飞翼滑翔效果 +25%，落地更稳', bonus: { glideMul: 1.25 },
   },
   {
     id: 'bunny', name: '兔子', species: 'bunny', body: 0xfbf6f4, point: 0xf7b6c8, acc: 'scarf', scarf: 0xec407a, jacket: 0xf48fb1, pants: 0x7986cb,
-    price: 0, diamondPrice: 75, skill: '玉兔弹射', skillShort: '弹射+10%', skillDesc: '弹弓初速 +10%，主动起跳高度 +12%', bonus: { launchMul: 1.1, jumpMul: 1.12 },
+    price: 0, diamondPrice: 75, skill: '玉兔弹射', skillShort: '弹射+10%', skillDesc: '弹弓初速 +10%，飞翼滑翔 +12%', bonus: { launchMul: 1.1, glideMul: 1.12 },
   },
   {
     id: 'hamster', name: '仓鼠', species: 'hamster', body: 0xe9b04f, point: 0xfff6e6, acc: 'scarf', scarf: 0xe53935, jacket: 0xffa726, pants: 0x8d6e63,
@@ -271,7 +303,7 @@ export const CAT_SKINS = [
   },
   {
     id: 'fox', name: '小狐狸', species: 'fox', body: 0xef7d2b, point: 0x2b2622, acc: 'goggles', scarf: 0x00897b, jacket: 0x1565c0, pants: 0x263238,
-    price: 0, diamondPrice: 135, skill: '疾风狐影', skillShort: '极速+8%', skillDesc: '极速提升 8%，抱团俯冲加速效果 +20%', bonus: { vCapMul: 1.08, tuckMul: 1.2 },
+    price: 0, diamondPrice: 135, skill: '疾风狐影', skillShort: '极速+8%', skillDesc: '极速提升 8%，飞翼滑翔 +10%', bonus: { vCapMul: 1.08, glideMul: 1.1 },
   },
   {
     id: 'mushroom', name: '香菇仔', species: 'mushroom', body: 0xfff1dc, point: 0x7a4a2e, acc: 'scarf', scarf: 0xe53935, jacket: 0xffb300, pants: 0x5d4037,
@@ -279,34 +311,34 @@ export const CAT_SKINS = [
   },
 ];
 
-/** 雪橇外观（12 款：6 款免费/金币/星星 + 6 款高级钻石雪橇，中高阶附带真实技能提升） */
+/** 滑盆外观（12 款：6 款免费/金币/里程 + 6 款高级钻石滑盆，中高阶附带真实技能提升；部件随“滑盆”升级另外解锁） */
 export const SKI_SKINS = [
-  // —— 免费 / 金币 / 星星（6 款）——
+  // —— 免费 / 金币 / 里程（6 款）——
   { id: 'wood', name: '原木', color: 0xb5793f, pattern: 'wood', price: 0 },
   {
     id: 'red', name: '红色竞速', color: 0xe53935, pattern: 'stripe', price: 500,
-    skill: '竞速板头', skillShort: '弹射+6%', skillDesc: '弹弓发射初速 +6%', bonus: { launchMul: 1.06 },
+    skill: '竞速前唇', skillShort: '弹射+6%', skillDesc: '弹弓发射初速 +6%', bonus: { launchMul: 1.06 },
   },
   {
     id: 'fish', name: '鱼骨图案', color: 0x1e88e5, pattern: 'fish', price: 900,
     skill: '灵动鱼尾', skillShort: '转向+10%', skillDesc: '压弯转向灵敏度 +10%', bonus: { turnMul: 1.1 },
   },
   {
-    id: 'bamboo', name: '翠竹雪板', color: 0x43a047, pattern: 'bamboo', price: 1400,
+    id: 'bamboo', name: '翠竹滑盆', color: 0x43a047, pattern: 'bamboo', price: 1400,
     skill: '竹节减阻', skillShort: '摩擦-8%', skillDesc: '雪面滑行摩擦降低 8%，平缓段更稳', bonus: { muScale: 0.92 },
   },
   {
-    id: 'sakura', name: '落樱雪橇', color: 0xf48fb1, pattern: 'sakura', price: 2000,
-    skill: '樱风跃起', skillShort: '起跳+10%', skillDesc: '主动起跳 +10%，连击保持时间 +1 秒', bonus: { jumpMul: 1.1, comboAdd: 1.0 },
+    id: 'sakura', name: '落樱滑盆', color: 0xf48fb1, pattern: 'sakura', price: 2000,
+    skill: '樱风滑翔', skillShort: '滑翔+15%', skillDesc: '飞翼滑翔 +15%，连击保持时间 +1 秒', bonus: { glideMul: 1.15, comboAdd: 1.0 },
   },
   {
-    id: 'gold', name: '黄金传说', color: 0xffc83d, pattern: 'gold', price: 0, needStars: 60,
+    id: 'gold', name: '黄金传说', color: 0xffc83d, pattern: 'gold', price: 0, needDist: 1000, legacyStars: 60,
     skill: '黄金镀刃', skillShort: '金币+12%', skillDesc: '极速 +5%，单局结算金币额外 +12%', bonus: { vCapMul: 1.05, coinBonus: 0.12 },
   },
-  // —— 高级钻石雪橇（6 款，带专属发光滑刀/纹理与强力技能）——
+  // —— 高级钻石滑盆（6 款，带专属发光盆沿/纹理与强力技能）——
   {
     id: 'rainbow', name: '彩虹星轨', color: 0xffffff, pattern: 'rainbow', price: 0, diamondPrice: 50,
-    skill: '虹光特技', skillShort: '炫技+20%', skillDesc: '空中炫技与完美落地爆发加速各 +20%', bonus: { trickMul: 1.2, perfMul: 1.2 },
+    skill: '虹光落地', skillShort: '落地+25%', skillDesc: '完美落地爆发加速 +25%，飞翼滑翔 +10%', bonus: { perfMul: 1.25, glideMul: 1.1 },
   },
   {
     id: 'ice', name: '极地冰晶', color: 0x80deea, pattern: 'ice', price: 0, diamondPrice: 70,
@@ -314,7 +346,7 @@ export const SKI_SKINS = [
   },
   {
     id: 'cyber', name: '赛博霓虹', color: 0x00e5ff, pattern: 'cyber', price: 0, diamondPrice: 95,
-    skill: '风洞推进', skillShort: '极速+7%', skillDesc: '极速 +7%，抱团俯冲加速效果 +22%', bonus: { vCapMul: 1.07, tuckMul: 1.22 },
+    skill: '风洞推进', skillShort: '加速+18%', skillDesc: '极速 +7%，加速带与火箭效果 +18%', bonus: { vCapMul: 1.07, boostMul: 1.18 },
   },
   {
     id: 'magma', name: '熔岩破雪', color: 0xff5722, pattern: 'magma', price: 0, diamondPrice: 120,
@@ -346,7 +378,7 @@ export const STARTER = {
 };
 
 /**
- * 10 张可选雪场地图主题（在商城购买/装备，适配 1~1000 全部关卡）
+ * 10 张可选雪场地图主题（在商城购买/装备，整座无限雪山随之换装）
  * 每张地图包含独立的天空渐变、真实雪山配色、雪道表面纹理、路边生态、弹簧样式与环境粒子/音乐氛围
  */
 export const MAP_SKINS = [
@@ -444,28 +476,28 @@ export const SLING_TIERS = [
 ];
 
 /**
- * 按升级进度取外观和品阶：核心每 6 级、收入每 4 级进一阶。
+ * 按升级进度取弹弓外观和品阶：核心每 20 级进一阶。
  * @param {number} lvl 当前等级
  * @param {number} max 对应升级项的满级等级
  */
 export function slingTier(lvl, max = CORE_MAX) {
   const last = SLING_TIERS.length - 1;
-  const index = Math.floor(lvl * last / max);
+  const index = Math.floor((lvl * last) / max);
   return SLING_TIERS[Math.max(0, Math.min(last, index))];
 }
 
 /**
  * 兑换口令：输入内容去掉首尾空格后完全匹配才生效
  *   type 'infinite' = 无限金币
- *   type 'vip'      = 无限钻石 + 无限道具 + 解锁全部 1000 关
- *   type 'all'      = 无限金币 + 无限钻石 + 无限道具 + 解锁全部 1000 关
+ *   type 'vip'      = 无限钻石 + 无限道具
+ *   type 'all'      = 无限金币 + 无限钻石 + 无限道具
  */
 export const REDEEM_CODES = {
   香菇仔: { type: 'infinite', msg: '无限金币已开启！' },
-  超级香菇仔: { type: 'vip', msg: '无限钻石、无限道具已开启，全部 1000 关已解锁！' },
-  无限钻石: { type: 'vip', msg: '无限钻石、无限道具已开启，全部 1000 关已解锁！' },
-  全解锁: { type: 'vip', msg: '无限钻石、无限道具已开启，全部 1000 关已解锁！' },
-  香菇仔无敌: { type: 'all', msg: '无限金币/钻石/道具已开启，全部 1000 关已解锁！' },
+  超级香菇仔: { type: 'vip', msg: '无限钻石、无限道具已开启！' },
+  无限钻石: { type: 'vip', msg: '无限钻石、无限道具已开启！' },
+  全解锁: { type: 'vip', msg: '无限钻石、无限道具已开启！' },
+  香菇仔无敌: { type: 'all', msg: '无限金币/钻石/道具已开启！' },
 };
 
 /**
@@ -491,10 +523,11 @@ export const SIGNIN_REWARDS = [
  */
 export const DAILY_TASKS = [
   { key: 'coins', goals: [40, 60, 90], text: '吃到 {n} 枚金币', reward: { coins: 120 } },
-  { key: 'finish', goals: [2, 3], text: '通关 {n} 次', reward: { coins: 150 } },
   { key: 'fish', goals: [3, 5], text: '收集 {n} 条小鱼干', reward: { coins: 140 } },
-  { key: 'stars3', goals: [1], text: '拿到 1 次三星', reward: { items: { rocket: 1 } } },
   { key: 'dist', goals: [800, 1500], text: '累计滑行 {n} 米', reward: { coins: 130 } },
+  { key: 'far', goals: [1], text: '单局滑出 500 米', reward: { items: { rocket: 1 } } },
+  { key: 'record', goals: [1], text: '刷新 1 次最远纪录', reward: { items: { magnet: 1 } } },
+  { key: 'gate', goals: [4, 6], text: '穿过 {n} 个旗门', reward: { coins: 110 } },
   { key: 'rocket', goals: [1, 2], text: '使用 {n} 次火箭', reward: { items: { magnet: 1 } } },
   { key: 'air', goals: [3, 6], text: '腾空飞跃 {n} 次', reward: { coins: 120 } },
   { key: 'upgrade', goals: [1], text: '升级 1 次装备', reward: { items: { shield: 1 } } },
