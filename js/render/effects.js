@@ -310,7 +310,7 @@ const GROOVE = [-0.62, -0.2, -0.2, 0.2, 0.2, 0.62];
 const GROOVE_LIFT = [0, 0.07, 0.03, 0.03, 0.07, 0];
 
 /**
- * 雪橇滑痕：滑盆压过雪面留下的一道压痕 —— 两道被挤高的雪棱夹着正中的一条沟。
+ * 雪橇滑痕：雪橇压过雪面留下的一道压痕 —— 两道被挤高的雪棱夹着正中的一条沟。
  * 刚压过的地方是惨白的压实雪；落在身后约 TRAIL.freeze 米开外就冻成透亮的冰蓝
  * （物理上也是从那里开始按冰面算，见 core/trail.js）。
  * 每挪 0.4 米记一个点，最多保留 max 个点（约 600 米），满了就把最早的挤掉。
@@ -386,8 +386,8 @@ export class SkiTrail {
 
   /**
    * 添一个采样点
-   * @param {THREE.Vector3} center 滑盆脚下（地面）的位置
-   * @param {number} yaw 滑盆的世界朝向（用来算左右方向）
+   * @param {THREE.Vector3} center 雪橇脚下（地面）的位置
+   * @param {number} yaw 雪橇的世界朝向（用来算左右方向）
    * @param {number} s 这个点的里程
    */
   push(center, yaw, s) {

@@ -281,7 +281,7 @@ function checkPhysics() {
   assert.ok(dive.v > stock.launchMax + 3, '俯冲应当加速（惯性：越冲越快）');
   near(dive.v * dive.v, expect, expect * 0.03, '俯冲后动能应等于 初动能 + 重力势能');
 
-  // 摩擦：同样的坡，木盆比好盆先停；初速越大滑得越远
+  // 摩擦：同样的坡，木雪橇比好雪橇先停；初速越大滑得越远
   const flat = [[600, 0.02]];
   const wood = fixture(flat);
   const slick = fixture(flat, { stats: getStats({ sling: 0, ski: 100, handling: 0 }) });
@@ -289,7 +289,7 @@ function checkPhysics() {
   launch(slick, 1, 0, 12, 0);
   roll(wood, { steer: 0 }, { maxTime: 120 });
   roll(slick, { steer: 0 }, { maxTime: 120 });
-  assert.ok(slick.maxS > wood.maxS * 1.5, `满级滑盆应比木盆远得多：${slick.maxS.toFixed(0)} vs ${wood.maxS.toFixed(0)}`);
+  assert.ok(slick.maxS > wood.maxS * 1.5, `满级雪橇应比木雪橇远得多：${slick.maxS.toFixed(0)} vs ${wood.maxS.toFixed(0)}`);
   assert.equal(wood.endReason, 'stop');
   const slow = fixture(flat);
   launch(slow, 0.5, 0, 12, 0);
@@ -321,7 +321,7 @@ function checkPhysics() {
   const land = lands.find((e) => e.type === 'land');
   assert.ok(land && land.time > 0, '落地应记录本次腾空时长');
   assert.ok(crest.v > 10, '顺着下坡落地应保住大部分速度');
-  console.log(`物理：俯冲能量守恒（偏差 < 3%）、木盆 ${wood.maxS.toFixed(0)} 米 / 满级盆 ${slick.maxS.toFixed(0)} 米、反坡停在 ${hill.s.toFixed(0)} 米处。`);
+  console.log(`物理：俯冲能量守恒（偏差 < 3%）、木雪橇 ${wood.maxS.toFixed(0)} 米 / 满级雪橇 ${slick.maxS.toFixed(0)} 米、反坡停在 ${hill.s.toFixed(0)} 米处。`);
 }
 
 // -------------------------------------------------------------
@@ -475,7 +475,7 @@ function checkPickupsAndPads() {
 }
 
 // -------------------------------------------------------------
-// 飞翼滑翔、滑盆部件、里程碑拱门、身边的实体窗口
+// 飞翼滑翔、雪橇部件、里程碑拱门、身边的实体窗口
 // -------------------------------------------------------------
 function checkGear() {
   // 同一个跳台、同样的初速：装了飞翼滞空更久
@@ -494,9 +494,9 @@ function checkGear() {
   const winged = flight(0.34, 0.8);
   assert.ok(winged > plain * 1.15, `装了飞翼应当飞得更久：${winged.toFixed(2)} vs ${plain.toFixed(2)}`);
 
-  // 部件随滑盆等级解锁；每跨过一个门槛，手感参数都应当变好
+  // 部件随雪橇等级解锁；每跨过一个门槛，手感参数都应当变好
   let previous = getStats({ sling: 0, ski: 0, handling: 0 });
-  assert.equal(previous.gear.size, 1, '0 级只有原型滑盆');
+  assert.equal(previous.gear.size, 1, '0 级只有原型雪橇');
   let lastMin = -1;
   for (const gear of SLED_GEAR) {
     assert.ok(gear.min > lastMin, '部件解锁等级应严格递增');
@@ -507,7 +507,7 @@ function checkGear() {
     assert.ok(!getStats({ sling: 0, ski: gear.min - 1, handling: 0 }).gear.has(gear.id), `${gear.min - 1} 级不应有${gear.name}`);
     // 每跨过一个门槛：摩擦更低、弹射更快，缓坡上的巡航极速更高（阻力系数按“参考坡度极速”标定，本身不要求单调）
     const cruise = (st) => (st.vCap * st.vCap * (0.12 - st.mu)) / (PHYS.refSlope - st.mu);
-    assert.ok(stats.mu <= previous.mu && stats.launchMax >= previous.launchMax && cruise(stats) > cruise(previous), '升级只会让滑盆更快更滑');
+    assert.ok(stats.mu <= previous.mu && stats.launchMax >= previous.launchMax && cruise(stats) > cruise(previous), '升级只会让雪橇更快更滑');
     previous = stats;
   }
   assert.equal(sledGear(100).ids.size, SLED_GEAR.length);

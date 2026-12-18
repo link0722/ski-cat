@@ -1,6 +1,6 @@
 // =============================================================
 // ui.js —— 菜单界面：主页（升级卡片、道具携带、角色切换、最远纪录）、
-//          商店（道具/角色/滑盆/雪场地图）、纪录与里程碑、每日福利、结算弹窗、暂停、设置
+//          商店（道具/角色/雪橇/雪场地图）、纪录与里程碑、每日福利、结算弹窗、暂停、设置
 // 全部画在画布上（见 kit.js、draw.js），网页和小游戏共用同一份界面。
 // 每日福利和设置两个面板的内容在 panels.js 里。
 // =============================================================
@@ -49,7 +49,7 @@ function distText(meters) {
 
 /** 结算提示：刷新纪录就祝贺；否则把最划算的一项升级指出来 */
 function resultTip(result) {
-  if (result.record) return '下一段更缓的坡就在前面：继续升级弹弓和滑盆，或者踩准加速带走冰面，还能更远！';
+  if (result.record) return '下一段更缓的坡就在前面：继续升级弹弓和雪橇，或者踩准加速带走冰面，还能更远！';
   const cheapest = UPGRADE_KEYS.filter((key) => key !== 'income' && save.upgrades[key] < UPGRADES[key].max)
     .sort((a, b) => upgradeCost(a, save.upgrades[a]) - upgradeCost(b, save.upgrades[b]))[0];
   const advice = cheapest ? `先升「${UPGRADES[cheapest].name}」最划算：${slingNext(cheapest)}` : '三项装备都已满级，靠走线、加速带和道具再冲一冲！';
@@ -354,7 +354,7 @@ export class UI {
       box(c, ix + iw - tagW - 3, iconY + 3, tagW, 15, 6, style.tag);
       text(c, TIER_NAMES[ti], ix + iw - tagW / 2 - 3, iconY + 11, { size: 9, outline: false });
     }
-    // 说明：弹弓显示当前品阶名，滑盆显示下一个要解锁的部件
+    // 说明：弹弓显示当前品阶名，雪橇显示下一个要解锁的部件
     const gear = sledGear(lv, u.max);
     const desc = k === 'sling' ? tier.name : k === 'ski' ? (gear.next ? `${gear.next.min} 级解锁·${gear.next.name}` : '全部部件已解锁') : u.desc;
     if (!short) text(c, desc, x + w / 2, iconY + iconH + 7, { size: 10, outline: false, weight: 700, color: 'rgba(255, 255, 255, .88)' });
@@ -441,10 +441,10 @@ export class UI {
       const after = slingTier(save.upgrades.sling);
       if (after !== before) this.hud.toast(`弹弓进化：${after.name}！`, 'gold');
     } else if (k === 'ski') {
-      // 滑盆升级：刚好跨过部件门槛时立刻装上新部件
+      // 雪橇升级：刚好跨过部件门槛时立刻装上新部件
       const gained = sledGear(save.upgrades.ski).list.find((g) => g.min === save.upgrades.ski && g.min > 0);
       this.game.rebuildCat();
-      if (gained) this.hud.toast(`滑盆进化：装上${gained.name}！${gained.perk}`, 'gold');
+      if (gained) this.hud.toast(`雪橇进化：装上${gained.name}！${gained.perk}`, 'gold');
     }
     this.hubLayer.invalidate();
   }
@@ -471,7 +471,7 @@ export class UI {
     this.shopLayer.invalidate();
   }
 
-  /** 关闭商店：恢复已装备的角色、滑盆与地图外观 */
+  /** 关闭商店：恢复已装备的角色、雪橇与地图外观 */
   closeShop() {
     this.shopLayer.visible = false;
     this.game.previewSpin = false;
@@ -485,7 +485,7 @@ export class UI {
 
   /**
    * 切换商店标签页
-   * @param {'items'|'cat'|'ski'|'map'} tab 道具 / 角色 / 滑盆 / 地图
+   * @param {'items'|'cat'|'ski'|'map'} tab 道具 / 角色 / 雪橇 / 地图
    */
   setShopTab(tab) {
     this.shopTab = tab;
@@ -532,8 +532,8 @@ export class UI {
     roundButton(c, W - 30, 32, 18, '✕', { size: 16 });
     L.hot(W - 48, 14, 36, 36, tap(() => this.closeShop()));
 
-    // 四个标签页：道具 / 角色 / 滑盆 / 地图
-    const tabs = [['items', '道具'], ['cat', '角色'], ['ski', '滑盆'], ['map', '雪场地图']];
+    // 四个标签页：道具 / 角色 / 雪橇 / 地图
+    const tabs = [['items', '道具'], ['cat', '角色'], ['ski', '雪橇'], ['map', '雪场地图']];
     const tabW = (W - 24 - 18) / 4;
     tabs.forEach(([id, label], i) => {
       const x = 12 + i * (tabW + 6);
@@ -546,7 +546,7 @@ export class UI {
     const vw = W - 24;
     const kind = this.shopTab;
     let top = 106;
-    // 角色 / 滑盆标签页：固定展示当前预览/装备款的技能说明条
+    // 角色 / 雪橇标签页：固定展示当前预览/装备款的技能说明条
     if (kind === 'cat' || kind === 'ski') {
       const list = kind === 'cat' ? CAT_SKINS : SKI_SKINS;
       const focusId = this.preview && this.preview.kind === kind ? this.preview.id : save.equipped[kind];
@@ -557,7 +557,7 @@ export class UI {
         const fs = Math.min(11, Math.max(9, Math.floor((11 * (vw - 18)) / Math.max(1, measure(c, msg, 11)))));
         text(c, msg, W / 2, top + 17, { size: fs, outline: false, weight: 800, color: '#ffe57f' });
       } else {
-        const msg = kind === 'cat' ? `${item.name} · 经典款（无额外被动技能）` : `${item.name} · 盆体图案；部件跟着“滑盆”升级逐个解锁`;
+        const msg = kind === 'cat' ? `${item.name} · 经典款（无额外被动技能）` : `${item.name} · 橇身图案；部件跟着“雪橇”升级逐个解锁`;
         const fs = Math.min(11, Math.max(9, Math.floor((11 * (vw - 18)) / Math.max(1, measure(c, msg, 11)))));
         text(c, msg, W / 2, top + 17, { size: fs, outline: false, weight: 700, color: '#cfe0ff' });
       }
@@ -695,7 +695,7 @@ export class UI {
   }
 
   /**
-   * 角色 / 滑盆标签页：三列卡片（含专属技能角标与金币/钻石/里程三种解锁方式）
+   * 角色 / 雪橇标签页：三列卡片（含专属技能角标与金币/钻石/里程三种解锁方式）
    * @param {'cat'|'ski'} kind
    */
   paintShopSkins(c, L, w, kind) {
@@ -752,7 +752,7 @@ export class UI {
       row(c, items.map((it) => (it.t === 'text' && it.color ? it : it.t === 'text' ? { ...it, color } : it)), x + cw / 2, y + 129);
       L.hot(x, y, cw, ch, tap(() => this.onSkin(kind, s.id)));
     });
-    text(c, `点击${kind === 'cat' ? '角色' : '滑盆'}可在上方预览外观与技能；再点一次购买或装备`, w / 2, Math.ceil(skins.length / 3) * (ch + gap) + 14, { size: 11, outline: false, weight: 700, color: '#cfe0ff' });
+    text(c, `点击${kind === 'cat' ? '角色' : '雪橇'}可在上方预览外观与技能；再点一次购买或装备`, w / 2, Math.ceil(skins.length / 3) * (ch + gap) + 14, { size: 11, outline: false, weight: 700, color: '#cfe0ff' });
   }
 
   /**

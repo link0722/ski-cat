@@ -193,7 +193,7 @@ export class Game {
 
   /**
    * 氛围跟着路段类型走（每帧）：雪下得越大雾越厚越近、飘雪越密；进了冰川隧道天光暗下来、
-   * 雾变成短短的一段蓝黑色，滑盆自带一圈暖光照路。变化都按时间平滑过渡。
+   * 雾变成短短的一段蓝黑色，雪橇自带一圈暖光照路。变化都按时间平滑过渡。
    * @param {number} dt 帧间隔（秒）；传 0 就保持现状
    */
   ambience(dt) {
@@ -227,9 +227,9 @@ export class Game {
   }
 
   /**
-   * 重建猫和滑盆模型（换皮肤、滑盆解锁新部件后调用）
+   * 重建猫和雪橇模型（换皮肤、雪橇解锁新部件后调用）
    * @param {string} catId 猫咪皮肤 id（默认用已装备的）
-   * @param {string} skiId 滑盆外观 id
+   * @param {string} skiId 雪橇外观 id
    */
   rebuildCat(catId = save.equipped.cat, skiId = save.equipped.ski) {
     if (this.cat) {
@@ -255,7 +255,7 @@ export class Game {
     }
     const cs = CAT_SKINS.find((s) => s.id === catId) || CAT_SKINS[0];
     const ks = SKI_SKINS.find((s) => s.id === skiId) || SKI_SKINS[0];
-    // 滑盆部件跟着“滑盆”升级等级走
+    // 雪橇部件跟着“雪橇”升级等级走
     this.cat = createCat(cs, ks, sledGear(save.upgrades.ski).ids);
     this.scene.add(this.cat.root);
   }
@@ -327,7 +327,7 @@ export class Game {
     return canvas;
   }
 
-  /** 重置一局：整座山的金币/障碍恢复原样，猫回到弹弓处（套用当前装备角色与滑盆的被动技能） */
+  /** 重置一局：整座山的金币/障碍恢复原样，猫回到弹弓处（套用当前装备角色与雪橇的被动技能） */
   resetRun() {
     this.stats = getStats(save.upgrades, save.equipped.cat, save.equipped.ski);
     this.trails.rotate(); // 上一局压出的滑痕留在这座山上冻硬，这一局压上去又快又滑
@@ -928,12 +928,12 @@ export class Game {
     }
     if (parts.sled) {
       const sliding = this.mode === 'slide' || this.mode === 'over';
-      // 滑盆不随上半身侧倾（不然盆沿会插进雪里），只跟着运动方向微微偏转、腾空时抬头
+      // 雪橇不随上半身侧倾（不然盆沿会插进雪里），只跟着运动方向微微偏转、腾空时抬头
       const crabYaw = sliding ? (r.a - r.m) * 0.6 : 0;
       const noseLift = sliding && r.airborne ? 0.12 : 0;
       parts.sled.rotation.set(noseLift, crabYaw, 0);
     }
-    // 滑盆部件的小动画：飞翼腾空时张开扇动、落地时收拢；磁力护环缓缓转
+    // 雪橇部件的小动画：飞翼腾空时张开扇动、落地时收拢；磁力护环缓缓转
     const gear = parts.gear;
     if (gear.wings) {
       const fold = r.airborne ? 0 : 1;
@@ -1034,8 +1034,8 @@ export class Game {
   }
 
   /**
-   * 摆放提绳：滑行时从滑盆前端的拖环连到右手，中间自然下垂；站在弹弓前时绕成一圈收在盆沿上。
-   * 绳子一头在滑盆上、一头在身体上，所以按整体（root）的坐标来算
+   * 摆放提绳：滑行时从雪橇前端的拖环连到右手，中间自然下垂；站在弹弓前时绕成一圈收在盆沿上。
+   * 绳子一头在雪橇上、一头在身体上，所以按整体（root）的坐标来算
    */
   updateRope() {
     const { lean, parts } = this.cat;

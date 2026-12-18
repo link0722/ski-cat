@@ -12,7 +12,7 @@ export const PHYS = {
   G: 9.8, // 重力加速度
   refSlope: 0.17, // 参考坡度：空气阻力按“在这个坡度上的极速 = vCap”标定
   vLimit: 74, // 速度硬上限（约 266 千米/小时），只在极端俯冲时兜底
-  carveK: 0.16, // 侧身转弯时的额外减速系数。圆滑盆没有刃，转弯本身几乎不损失速度，只按侧身角轻微扣一点
+  carveK: 0.16, // 侧身转弯时的额外减速系数。圆形雪橇没有刃，转弯本身几乎不损失速度，只按侧身角轻微扣一点
   airSteer: 0.3, // 空中转向能力（相对地面的比例）
   airGripScale: 0.055, // 空中抓地力（相对雪面的比例）：几乎没有，落地前的姿态全靠起跳时的惯性
   hitSlow: 0.5, // 撞到障碍后速度保留比例
@@ -30,7 +30,7 @@ export const PHYS = {
   rampVyBase: 1.2,
   rampVyMax: 11, // 跳台起跳竖直速度上限：速度极快时也不会飞出几百米
   rampHeight: 1.4, // 跳台最高点高度（起跳从这个高度开始）
-  catRadius: 0.6, // 滑盆的碰撞半径
+  catRadius: 0.6, // 雪橇的碰撞半径
   coinRadius: 1.5, // 金币拾取半径
   fishRadius: 2.0, // 鱼干拾取半径
   magnetRadius: 8, // 磁铁吸附半径
@@ -56,7 +56,7 @@ export const PHYS = {
 /**
  * 路面材质。整座山按里程分成一段段路面不同的路段（见 levels.BIOMES），雪橇滑过冻住的滑痕也算冰面。
  *   mu    雪面摩擦的倍率                      turn  转向能力的倍率
- *   grip  抓地力：数字 = 雪面抓地力的倍率；'ice' / 'lake' = 用滑盆的冰面抓地力（远低于雪面，湖面再打七折）
+ *   grip  抓地力：数字 = 雪面抓地力的倍率；'ice' / 'lake' = 用雪橇的冰面抓地力（远低于雪面，湖面再打七折）
  */
 export const SURFACES = {
   snow: { name: '雪面', mu: 1, grip: 1, turn: 1 },
@@ -89,7 +89,7 @@ export const JOY = {
 
 /** 弹弓发射参数 */
 export const SLING = {
-  startS: 12, // 滑盆在起点的位置（沿赛道，弹弓两根桩也在这里；前面留出相机的位置）
+  startS: 12, // 雪橇在起点的位置（沿赛道，弹弓两根桩也在这里；前面留出相机的位置）
   maxPullBack: 4, // 拉满时往后退的距离
   maxAim: deg(28), // 最大瞄准偏角
   minPower: 0.12, // 低于这个力度松手 = 取消发射
@@ -111,11 +111,11 @@ const INCOME_STEP = 0.0075;
 /**
  * 四项永久升级：起价、每级固定涨价和二次增量。
  * 没有关卡之后，升级直接决定“这一局能滑多远”：
- *   弹弓 = 起步动能（距离 ∝ 初速²），滑盆 = 摩擦/风阻/部件，操控 = 少刮雪少撞墙。
+ *   弹弓 = 起步动能（距离 ∝ 初速²），雪橇 = 摩擦/风阻/部件，操控 = 少刮雪少撞墙。
  */
 export const UPGRADES = {
   sling: { name: '弹弓', desc: '发射初速更高', max: CORE_MAX, baseCost: 100, step: 7, curve: 0.12 },
-  ski: { name: '滑盆', desc: '更滑、极速更高', max: CORE_MAX, baseCost: 100, step: 7, curve: 0.12 },
+  ski: { name: '雪橇', desc: '更滑、极速更高', max: CORE_MAX, baseCost: 100, step: 7, curve: 0.12 },
   handling: { name: '操控', desc: '转向更灵敏', max: CORE_MAX, baseCost: 90, step: 7, curve: 0.12 },
   income: { name: '收入', desc: '金币倍率提升', max: INCOME_MAX, baseCost: 150, step: 26, curve: 0 },
 };
@@ -137,11 +137,11 @@ export function getMapSkin(id) {
 }
 
 /**
- * 滑盆部件：跟着“滑盆”升级逐个解锁，每个部件既是看得见的外观，也是一项被动。
+ * 雪橇部件：跟着“雪橇”升级逐个解锁，每个部件既是看得见的外观，也是一项被动。
  *   min 达到该等级自动装上（config.sledGear 负责换算）
  */
 export const SLED_GEAR = [
-  { min: 0, id: 'tub', name: '原型滑盆', perk: '圆底滑盆，说走就走' },
+  { min: 0, id: 'tub', name: '原型雪橇', perk: '圆底雪橇，说走就走' },
   { min: 8, id: 'rail', name: '扶手', perk: '转向 +12%，撞击掉速更少' },
   { min: 20, id: 'fairing', name: '导流罩', perk: '风阻 -12%，轻微滑翔' },
   { min: 34, id: 'wings', name: '飞翼', perk: '腾空滑翔，飞得更远' },
@@ -152,8 +152,8 @@ export const SLED_GEAR = [
 ];
 
 /**
- * 按滑盆升级等级取已解锁的部件
- * @param {number} lvl 滑盆等级
+ * 按雪橇升级等级取已解锁的部件
+ * @param {number} lvl 雪橇等级
  * @param {number} max 满级等级
  * @returns {{ids:Set<string>, list:Array<object>, next:object|null}} 已解锁的部件 id、列表，以及下一个还没解锁的部件
  */
@@ -164,10 +164,10 @@ export function sledGear(lvl, max = CORE_MAX) {
 }
 
 /**
- * 根据升级等级与已装备角色/滑盆技能，换算出本局实际使用的手感参数
+ * 根据升级等级与已装备角色/雪橇技能，换算出本局实际使用的手感参数
  * @param {{sling:number, ski:number, handling:number, income?:number}} upg
  * @param {string|null} [catId] 已装备角色 ID（省略时不计角色技能，保持基准模拟一致）
- * @param {string|null} [skiId] 已装备滑盆外观 ID（省略时不计外观技能）
+ * @param {string|null} [skiId] 已装备雪橇外观 ID（省略时不计外观技能）
  */
 export function getStats(upg, catId = null, skiId = null) {
   // 以满级比例平滑插值；模拟器可以省略收入和外观技能。
@@ -183,7 +183,7 @@ export function getStats(upg, catId = null, skiId = null) {
   const gear = sledGear(upg.ski || 0).ids;
   const has = (id) => gear.has(id);
 
-  let mu = Math.max(0.014, (0.085 - ski * 0.065) * mul('muScale')); // 雪面摩擦系数：木盆 0.085 → 满级 0.02（滑盆升级的主要价值就在这里）
+  let mu = Math.max(0.014, (0.085 - ski * 0.065) * mul('muScale')); // 雪面摩擦系数：木雪橇 0.085 → 满级 0.02（雪橇升级的主要价值就在这里）
   if (has('runners')) mu *= 0.88;
   const vCap = (26 + ski * 10) * mul('vCapMul'); // 参考坡度上的极速（26→36 米/秒）
   // 空气阻力系数：保证在参考坡度上 重力分量 - 摩擦 = 阻力 时，速度正好是 vCap
@@ -210,7 +210,7 @@ export function getStats(upg, catId = null, skiId = null) {
     grip, // 抓地力（运动方向追随朝向的速度，越大越不拖泥带水）
     iceGrip: (1.4 + handling * 2.5) * mul('iceGripMul'), // 冰面抓地力
     coinMul: 1 + income * INCOME_STEP, // 升级收入金币倍率
-    skillCoinMul: 1 + add('coinBonus'), // 角色/滑盆被动金币加成
+    skillCoinMul: 1 + add('coinBonus'), // 角色/雪橇被动金币加成
     deepScale: mul('deepScale'), // 深雪阻力倍率
     glide: Math.min(0.55, (has('wings') ? 0.28 : 0) + (has('fairing') ? 0.06 : 0) + (has('phoenix') ? 0.12 : 0)) * mul('glideMul'), // 滑翔系数：空中重力的削减比例
     airDragMul: (has('wings') ? 0.8 : 1) * (has('phoenix') ? 0.9 : 1), // 空中阻力倍率
@@ -224,7 +224,7 @@ export function getStats(upg, catId = null, skiId = null) {
     feverStep: add('feverStep'), // 心流触发所需连击减少量
     startShield: !!(cb?.startShield || sb?.startShield), // 开局自带护盾
     glanceKeep, // 擦边速度保留覆写（0 表示用默认值）
-    gear, // 已解锁的滑盆部件
+    gear, // 已解锁的雪橇部件
   };
 }
 
@@ -266,7 +266,7 @@ export function runReward({
     perfectCount * REWARD.perfectValue + gateCount * REWARD.gateValue + maxCombo * REWARD.comboValue +
     airTime * REWARD.airPerSec;
   const bonus = record ? REWARD.recordBonus : 0;
-  // 全部奖励合计后只乘一次收入倍率、取整一次；角色/滑盆技能金币加成叠乘在后。
+  // 全部奖励合计后只乘一次收入倍率、取整一次；角色/雪橇技能金币加成叠乘在后。
   const multiplier = Math.min(1 + UPGRADES.income.max * INCOME_STEP, Math.max(1, coinMul)) * Math.max(1, skillCoinMul);
   return Math.max(0, Math.round((earned + bonus) * multiplier));
 }
@@ -340,7 +340,7 @@ export const CAT_SKINS = [
   },
 ];
 
-/** 滑盆外观（12 款：6 款免费/金币/里程 + 6 款高级钻石滑盆，中高阶附带真实技能提升；部件随“滑盆”升级另外解锁） */
+/** 雪橇外观（12 款：6 款免费/金币/里程 + 6 款高级钻石雪橇，中高阶附带真实技能提升；部件随“雪橇”升级另外解锁） */
 export const SKI_SKINS = [
   // —— 免费 / 金币 / 里程（6 款）——
   { id: 'wood', name: '原木', color: 0xb5793f, pattern: 'wood', price: 0 },
@@ -353,18 +353,18 @@ export const SKI_SKINS = [
     skill: '灵动鱼尾', skillShort: '转向+10%', skillDesc: '压弯转向灵敏度 +10%', bonus: { turnMul: 1.1 },
   },
   {
-    id: 'bamboo', name: '翠竹滑盆', color: 0x43a047, pattern: 'bamboo', price: 1400,
+    id: 'bamboo', name: '翠竹雪橇', color: 0x43a047, pattern: 'bamboo', price: 1400,
     skill: '竹节减阻', skillShort: '摩擦-8%', skillDesc: '雪面滑行摩擦降低 8%，平缓段更稳', bonus: { muScale: 0.92 },
   },
   {
-    id: 'sakura', name: '落樱滑盆', color: 0xf48fb1, pattern: 'sakura', price: 2000,
+    id: 'sakura', name: '落樱雪橇', color: 0xf48fb1, pattern: 'sakura', price: 2000,
     skill: '樱风滑翔', skillShort: '滑翔+15%', skillDesc: '飞翼滑翔 +15%，连击保持时间 +1 秒', bonus: { glideMul: 1.15, comboAdd: 1.0 },
   },
   {
     id: 'gold', name: '黄金传说', color: 0xffc83d, pattern: 'gold', price: 0, needDist: 1000, legacyStars: 60,
     skill: '黄金镀刃', skillShort: '金币+12%', skillDesc: '极速 +5%，单局结算金币额外 +12%', bonus: { vCapMul: 1.05, coinBonus: 0.12 },
   },
-  // —— 高级钻石滑盆（6 款，带专属发光盆沿/纹理与强力技能）——
+  // —— 高级钻石雪橇（6 款，带专属发光盆沿/纹理与强力技能）——
   {
     id: 'rainbow', name: '彩虹星轨', color: 0xffffff, pattern: 'rainbow', price: 0, diamondPrice: 50,
     skill: '虹光落地', skillShort: '落地+25%', skillDesc: '完美落地爆发加速 +25%，飞翼滑翔 +10%', bonus: { perfMul: 1.25, glideMul: 1.1 },

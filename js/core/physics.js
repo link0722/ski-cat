@@ -38,7 +38,7 @@ export function createRun(track, stats, gear = {}, trails = null) {
     h: 0, // 离地高度
     vy: 0, // 竖直速度
     v: 0, // 滑行速度（贴地时沿坡面，腾空后沿程）
-    a: 0, // 滑盆的朝向（相对赛道方向，右为正）
+    a: 0, // 雪橇的朝向（相对赛道方向，右为正）
     m: 0, // 实际运动方向（冰面上会滞后于朝向，产生打滑）
     slip: 0, // 侧滑角 |a - m|
     airborne: false, // 是否在空中
@@ -322,7 +322,7 @@ export function stepRun(run, input, dt, ev) {
   if (run.airborne) turnRate *= PHYS.airSteer;
   const da = steer * st.maxAngle - run.a;
   run.a += Math.sign(da) * Math.min(Math.abs(da), turnRate * dt);
-  // 运动方向追随朝向（抓地力越小，滞后越明显 = 打滑）：冰面 / 湖面用滑盆的冰面抓地力
+  // 运动方向追随朝向（抓地力越小，滞后越明显 = 打滑）：冰面 / 湖面用雪橇的冰面抓地力
   let grip = st.grip;
   if (run.airborne) grip *= PHYS.airGripScale;
   else if (surface.grip === 'ice') grip = st.iceGrip;
@@ -414,7 +414,7 @@ export function stepRun(run, input, dt, ev) {
       if (b.used) continue;
       if (run.s > b.s && run.s < b.s + b.len && Math.abs(run.d - b.d) < b.w * 0.5 + 0.4) {
         b.used = true;
-        // 加速带只补一小口：能冲多高的坡，主要还是看滑盆自己的极速（升级给的动能）
+        // 加速带只补一小口：能冲多高的坡，主要还是看雪橇自己的极速（升级给的动能）
         const add = Math.max(b.add ?? PHYS.boostAdd, run.v * PHYS.boostPct) * (st.boostMul || 1);
         run.v = Math.max(run.v, Math.min(run.v + add, st.vCap * PHYS.boostCapScale));
         ev.push({ type: 'boost' });
