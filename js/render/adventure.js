@@ -258,10 +258,14 @@ export function buildScenery(view, world) {
         const distance = anchor.s + (index - 1) * 13 + variation(seed) * 5;
         // 小屋归它中心所在的那一块画，避免相邻两块各画一遍
         if (distance < view.s0 || distance >= view.s1) continue;
+        // 屋子只能站在雪堤上：和另一段路并排的那一侧铺成了半坡，站不下，雪堤太窄的这一侧就不放
+        const width = 5.7 + variation(seed + 2) * 2;
         const off = 7 + variation(seed + 1) * 7;
+        const edge = view.edgeY(distance, side, off);
+        if (track.bankReach(Math.floor(distance), side) - track.widthAt(distance) / 2 < off + width * 0.5 + 0.6) continue;
         const offset = side * (track.widthAt(distance) / 2 + off);
-        const base = world.bankHeight(off) - 0.26;
-        const house = { d: offset, w: 5.7 + variation(seed + 2) * 2, h: 3.8 + variation(seed + 3) * 1.6, s1: distance + 3.5 };
+        const base = edge - 0.26;
+        const house = { d: offset, w: width, h: 3.8 + variation(seed + 3) * 1.6, s1: distance + 3.5 };
         const skin = index === 1 ? [palette[3], palette[1], palette[0]] : [palette[0], palette[1], palette[3]];
         chalet(batch, house, distance - 3.5, skin, theme.snow, base);
       }

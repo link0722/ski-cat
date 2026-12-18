@@ -11,7 +11,7 @@
 | 默认分支 / PR 目标分支 / 正式发布来源 | 默认分支 `main`；PR 目标分支 `main`（`main + 短期任务分支`，如 `fix/42-xxx`、`feat/xxx`）；正式发布来源为通过全部 CI 的 `main` 提交。 |
 | 运行时、包管理器、锁文件、支持平台 | Node.js `>=18`（CI 固定 Node `22`）、`npm`、`package-lock.json`；零运行时外部依赖（仅 `devDependencies: esbuild` 用于小游戏打包）；支持 Web / 微信 / 抖音。 |
 | 安装依赖 / 启动开发环境 | 安装：`npm ci`（仅构建小游戏包时需要）；启动：`npm run serve`（`node tools/serve.mjs`，访问 `http://localhost:8787/`）。 |
-| 静态检查 / 文档检查 / 单项测试 | 语法：`node --check`；离线清单：`npm run check:offline`；文档与版本一致：`npm run check:docs`；地形物理：`npm run check:terrain`；养成与迁移：`npm run check:progression`；无限雪山自检：`node tools/check-levels.mjs [起始块] [结束块]`（`--detail` 看各等级实跑，`--calibrate` 解算坡度表）。 |
+| 静态检查 / 文档检查 / 单项测试 | 语法：`node --check`；离线清单：`npm run check:offline`；文档与版本一致：`npm run check:docs`；地形物理：`npm run check:terrain`；养成与迁移：`npm run check:progression`；无限雪山自检：`node tools/check-levels.mjs [起始块] [结束块]`（`--detail` 看各等级实跑，`--curve` 实跑出距离曲线）。 |
 | 完整测试 / 构建或打包 / 最小冒烟测试 | 完整验证：`npm run check && npm run check:docs && npm run check:terrain && npm run check:progression && node tools/check-levels.mjs 1 1000`；打包：`npm run build`（生成 `dist/weixin/`、`dist/douyin/`）；最小冒烟：`node tools/check-levels.mjs` + 打开 `http://localhost:8787/` 确认 0 控制台报错。 |
 | 版本来源 / 发布渠道 / 验证用户可用的方式 | 唯一版本来源：`js/version.js`（发版时与 `package.json`、`sw.js` `VERSION` 及 `CHANGELOG.md` 同步，由 `npm run check:docs` 强制校验）；网页发布渠道：GitHub Pages（`https://link0722.github.io/ski-cat/`）+ GitHub Releases（附小游戏 zip 包）；可用性验证：线上拉取 `/js/version.js` 校验目标版本号且 `/index.html` 返回 HTTP 200。 |
 | 发布人 / 审查人 / 失败通知接收人 | 仓库维护者 `@link0722`（个人维护：确认需求、批准 AI 修复、审查并合并 PR、触发正式发布与失败处理）。 |

@@ -10,6 +10,7 @@
 import * as THREE from '../../vendor/three.module.min.js';
 import { SLING, PHYS, REWARD, MILESTONES, runReward, CAT_SKINS, SKI_SKINS, JOY, getStats, getMapSkin, deg, sledGear, slingTier } from '../core/config.js';
 import { createMountain, resetMountain } from '../core/levels.js';
+import { SledTrails } from '../core/trail.js';
 import { buildTrackData } from '../core/trackdata.js';
 import { createRun, launch, stepRun, useRocket, useMagnet } from '../core/physics.js';
 import { save, persist, addCoins, hasItem, consumeItem, recordRun } from '../core/storage.js';
@@ -32,6 +33,8 @@ const _slingA = new THREE.Vector3();
 const _slingB = new THREE.Vector3();
 const _slingPouch = new THREE.Vector3();
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+/** 转弯时雪橇两侧溅起来的碎屑颜色：随路面变（冰是冰晶、草是草屑） */
+const SPRAY = { ice: 0xc8f6ff, lake: 0xd6f8ff, rime: 0xdff8ff, grass: 0xb9b46e };
 
 export class Game {
   /**
@@ -123,8 +126,10 @@ export class Game {
     this.mapId = mapId;
     this.mountain = createMountain(mapId);
     this.track = buildTrackData(this.mountain);
+    this.trails = new SledTrails(); // 这座山上的雪橇滑痕：这一局的 + 上一局冻硬的
     const theme = getMapSkin(mapId);
     this.world = new World(this.scene, this.track, theme);
+    this.world.setTrails(this.trails);
     this.applyTheme(theme);
     this.rebuildCat();
     this.resetRun();
@@ -154,6 +159,20 @@ export class Game {
     this.scene.fog.color.setHex(ch.fog);
     this.scene.fog.near = ch.night ? 32 : 64;
     this.scene.fog.far = ch.night ? 185 : 330;
+    // 基准氛围（雾、灯、飘雪），每帧再按所在的路段类型往上叠（见 ambience）
+    this.look = {
+      fogNear: ch.night ? 32 : 64,
+      fogFar: ch.night ? 185 : 330,
+      flakes: ch.flakes ?? (ch.night ? 1 : 0.25),
+      hemi: ch.night ? 1.15 : 1.8,
+      sun: ch.night ? 0.75 : 2.0,
+      lamp: ch.night ? 30 : 0,
+    };
+    this.fogColor = new THREE.Color(ch.fog);
+    this.skyColor = new THREE.Color(ch.sky);
+    this.tunnelFog = new THREE.Color(ch.night ? 0x0b1626 : 0x163b55);
+    this.tunnelK = 0; // 在隧道里的程度 0~1
+    this.snowK = this.look.flakes; // 飘雪浓度 0~1
     this.sky.applyTheme(ch);
     this.snow.setTheme(ch);
     setBgmMood(ch.bgmMood || 'bright');
@@ -164,18 +183,38 @@ export class Game {
       this.hemi.groundColor.set(0x1c2640);
       this.hemi.intensity = 1.15;
       this.sun.color.set(0xb0c0ff);
-      this.sun.intensity = 0.75;
-      this.catLight.intensity = 30;
-      this.snow.active = ch.flakes ?? 1;
     } else {
       this.hemi.color.set(0xffffff);
       this.hemi.groundColor.set(ch.ground ?? 0x8fa6bf);
-      this.hemi.intensity = 1.8;
       this.sun.color.set(ch.sun ?? 0xffffff);
-      this.sun.intensity = 2.0;
-      this.catLight.intensity = 0;
-      this.snow.active = ch.flakes ?? 0.25;
     }
+    this.ambience(1);
+  }
+
+  /**
+   * 氛围跟着路段类型走（每帧）：雪下得越大雾越厚越近、飘雪越密；进了冰川隧道天光暗下来、
+   * 雾变成短短的一段蓝黑色，滑盆自带一圈暖光照路。变化都按时间平滑过渡。
+   * @param {number} dt 帧间隔（秒）；传 0 就保持现状
+   */
+  ambience(dt) {
+    const look = this.look;
+    if (!look) return;
+    const s = this.run ? Math.max(0, this.run.s) : 0;
+    const band = this.track.mountain.bandAt(s);
+    const tunnel = band.tunnel && this.mode !== 'hub' ? 1 : 0;
+    const k0 = this.tunnelK, snowy0 = this.snowK;
+    this.tunnelK += (tunnel - this.tunnelK) * Math.min(1, dt * 2.2);
+    this.snowK += (band.snow - this.snowK) * Math.min(1, dt * 1.2);
+    const k = this.tunnelK, snowy = this.snowK;
+    if (dt === 0 && k === k0 && snowy === snowy0) return;
+    this.snow.active = (1 - k) * Math.min(1, look.flakes * (0.4 + snowy * 2.6));
+    this.scene.fog.near = look.fogNear * (1 - snowy * 0.45) * (1 - k) + 6 * k;
+    this.scene.fog.far = look.fogFar * (1 - snowy * 0.3) * (1 - k) + 95 * k;
+    this.scene.fog.color.copy(this.fogColor).lerp(this.tunnelFog, k);
+    this.scene.background.copy(this.skyColor).lerp(this.tunnelFog, k);
+    this.hemi.intensity = look.hemi * (1 - 0.72 * k);
+    this.sun.intensity = look.sun * (1 - 0.75 * k);
+    this.catLight.intensity = look.lamp + k * 36;
   }
 
   /** 按弹弓升级等级刷新弹弓外观（木桩样式 + 绳子颜色） */
@@ -291,8 +330,9 @@ export class Game {
   /** 重置一局：整座山的金币/障碍恢复原样，猫回到弹弓处（套用当前装备角色与滑盆的被动技能） */
   resetRun() {
     this.stats = getStats(save.upgrades, save.equipped.cat, save.equipped.ski);
+    this.trails.rotate(); // 上一局压出的滑痕留在这座山上冻硬，这一局压上去又快又滑
     resetMountain(this.mountain);
-    this.run = createRun(this.track, this.stats, { shield: false });
+    this.run = createRun(this.track, this.stats, { shield: false }, this.trails);
     this.run.s = SLING.startS;
     this.run.d = 0;
     this.milestones = [];
@@ -315,7 +355,8 @@ export class Game {
     this.trail.setFever(false);
     this.particles.clear();
     this.world.resetVisuals();
-    this.world.stream(SLING.startS, true);
+    this.world.stream(SLING.startS);
+    this.world.setTrails(this.trails);
     this.hud.setPower(0);
   }
 
@@ -585,6 +626,7 @@ export class Game {
     this.updateCamera(dt);
     this.sky.update(this.camera, this.time, this.paused ? 0 : dt);
     this.world.sync(this.run, this.time, this.paused ? 0 : dt);
+    this.ambience(this.paused ? 0 : dt);
     this.snow.wind = this.run.wind * 0.8;
     this.snow.update(this.camera, this.paused ? 0 : dt);
     this.renderer.render(this.scene, this.camera);
@@ -609,7 +651,7 @@ export class Game {
       this.hud.update(r, SLING.startS);
       this.refreshItems();
       this.trail.setFever(r.feverT > 0);
-      updateSlide(r.ended ? 0 : r.v, r.surface, r.slip, r.airborne, 0);
+      updateSlide(r.ended ? 0 : r.v, r.surface === 'lake' ? 'ice' : r.surface, r.slip, r.airborne, 0);
     }
     // 结束后稍等片刻再弹出结算，让玩家看清结果
     if (this.mode === 'over') {
@@ -689,7 +731,6 @@ export class Game {
         this.task('air', 1);
         break;
       case 'land': {
-        this.trail.reset();
         if (e.time > r.longestAir) r.longestAir = e.time;
         const k = Math.min(1, (e.v || 0) / 8);
         this.landSquash = Math.min(0.32, 0.12 + k * 0.2);
@@ -727,6 +768,14 @@ export class Game {
    */
   onMarker(e) {
     if (!e.big) return;
+    if (e.biome != null) {
+      // 路段开头的拱门：报一下进了哪一段、路面什么脾气
+      const band = this.mountain.bands.find((b) => b.index === e.biome);
+      if (!band) return;
+      sfx.gate(1);
+      this.hud.toast(band.tip ? `${band.name}：${band.tip}` : band.name, 'good');
+      return;
+    }
     const mile = MILESTONES.find((m) => m.at === e.at);
     const first = mile && !save.milestones.includes(mile.at);
     const catPos = this.track.toWorld(this.run.s, this.run.d, this.run.h + 2.2, this.tmp);
@@ -933,7 +982,7 @@ export class Game {
     // —— 真实滑雪特效：定向刻雪雪浪、冰面冰晶碎屑、深雪粉浪、高速气流尾迹 ——
     if (this.mode === 'slide' && !this.paused && !r.ended) {
       if (grounded) {
-        this.trail.push(this.track.toWorld(s, d, groundH, this.tmp2), yaw);
+        this.trail.push(this.track.toWorld(s, d, groundH, this.tmp2), yaw, s);
         const carvePower = Math.abs(r.a) + r.slip * 1.4;
         if (carvePower > 0.22 && r.v > 4.5 && Math.random() < Math.min(0.95, 0.35 + carvePower * 0.65)) {
           const outSide = r.a === 0 ? (Math.random() < 0.5 ? -1 : 1) : -Math.sign(r.a);
@@ -942,7 +991,7 @@ export class Game {
           this.track.toWorld(s - 0.25, d + outSide * 0.45, groundH + 0.12, this.tmp2);
           this.particles.emit(this.tmp2, {
             n: 3,
-            color: r.surface === 'ice' ? 0xc8f6ff : 0xffffff,
+            color: SPRAY[r.surface] || 0xffffff,
             speed: 1.8,
             up: 2.0 + r.v * 0.06,
             size: r.surface === 'ice' ? 0.22 : 0.34,

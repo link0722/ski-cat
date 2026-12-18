@@ -382,7 +382,7 @@ function ensureSlideNodes() {
  *   2. 压弯刻雪与急刹雪刃切雪声（slip / brake）
  *   3. 高速冲刺、抱团俯冲与腾空呼啸风声
  * @param {number} speed 滑行速度（m/s），0 表示静音
- * @param {string} surface 'snow' | 'ice' | 'deep'
+ * @param {string} surface 'snow' | 'ice' | 'grass' | 'rime' | 'deep'（湖面按冰面算）
  * @param {number} slip 刻雪侧滑与急刹综合强度（0~1）
  * @param {boolean} airborne 是否处于腾空状态
  * @param {number} tuck 抱团俯冲强度（0~1）
@@ -396,9 +396,9 @@ export function updateSlide(speed, surface = 'snow', slip = 0, airborne = false,
   const grounded = speed > 0.5 && !airborne;
 
   // 1) 雪面滑行声
-  const baseFreq = surface === 'ice' ? 2700 : surface === 'deep' ? 520 : 1250;
+  const baseFreq = surface === 'ice' ? 2700 : surface === 'grass' ? 700 : surface === 'deep' ? 520 : 1250;
   if (slideFilter) {
-    slideFilter.Q.value = surface === 'ice' ? 2.1 : surface === 'deep' ? 0.65 : 0.95;
+    slideFilter.Q.value = surface === 'ice' ? 2.1 : surface === 'deep' ? 0.65 : surface === 'grass' ? 0.7 : 0.95;
     followParam(slideFilter.frequency, baseFreq + k * 1450);
   }
   followParam(slideGain.gain, grounded ? 0.04 + k * 0.14 : 0, 0.06);

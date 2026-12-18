@@ -9,7 +9,7 @@
 //   落地   速度矢量投影到坡面切线：落在下坡上保得住速度，砸在平地上损失更多
 //   结果   初速 → 动能 → 能爬多高的反坡，天然绑定；冲不上去就在坡上停下，本局结束
 // =============================================================
-import { PHYS, ITEM_FX } from './config.js';
+import { PHYS, ITEM_FX, SURFACES, LAKE_GRIP } from './config.js';
 import { CHUNK_LEN, sliceRange } from './levels.js';
 
 /** 身后仍参与判定的范围（米）：被撞飞的障碍还要播一会儿动画 */
@@ -25,11 +25,13 @@ const inRange = (list, lo, hi, key) => (list.length ? sliceRange(list, lo, hi, k
  * @param {import('./trackdata.js').TrackData} track 赛道数据
  * @param {object} stats 升级换算后的手感参数（config.getStats）
  * @param {{shield?:boolean}} gear 本局携带的被动道具
+ * @param {import('./trail.js').SledTrails|null} trails 雪橇滑痕（同一座山所有局共用：这一局的 + 上一局冻硬的）
  */
-export function createRun(track, stats, gear = {}) {
+export function createRun(track, stats, gear = {}, trails = null) {
   const run = {
     track,
     stats,
+    trails,
     t: 0, // 本局已进行的时间
     s: 0, // 沿赛道位置
     d: 0, // 横向位置
@@ -65,7 +67,9 @@ export function createRun(track, stats, gear = {}) {
     topSpeed: 0, // 本局最高速度
     acc: 0, // 最近一步的沿程加速度（停住判定用）
     wind: 0, // 当前所受侧风
-    surface: 'snow', // 当前地面：snow / ice / deep
+    surface: 'snow', // 当前地面：snow / ice / grass / rime / lake / deep（见 config.SURFACES）
+    grip: stats.grip, // 当前抓地力（跟着路面变；机器人估算打滑用）
+    frozen: false, // 此刻是否压在冻住的滑痕上
     // 身边窗口内的实体：直接引用生成器里的对象（和渲染、重开时的清标记共用同一份状态）
     coins: [],
     fish: [],
@@ -298,31 +302,41 @@ export function stepRun(run, input, dt, ev) {
     }
   }
 
-  // ---------- 区域与地面 ----------
+  // ---------- 区域与地面：路段给的路面 → 路面上的冰面 / 深雪带 → 冻住的滑痕 ----------
+  const grounded = !run.airborne; // 这一步开始时是否贴地（起跳 / 落地在后面才结算）
   const zn = zonesAt(run, run.s, run.d);
-  const onIce = zn.ice && !run.airborne;
-  const inDeep = zn.deep && !run.airborne;
-  run.surface = onIce ? 'ice' : inDeep ? 'deep' : 'snow';
+  let kind = tr.surfaceAt(run.s);
+  if (zn.ice) kind = 'ice';
+  else if (zn.deep) kind = 'deep';
+  // 雪面和草地上压到冻住的滑痕就按“冻住的滑痕”算（冰面、冻雨草坡本来就滑，深雪盖不住冰）
+  run.frozen = grounded && (kind === 'snow' || kind === 'grass') && !!run.trails && run.trails.frozen(run.s, run.d);
+  if (run.frozen) kind = 'trail';
+  const surface = SURFACES[kind];
+  run.surface = kind;
   run.wind = zn.wind;
 
   // ---------- 转向 ----------
   let steer = Math.max(-1, Math.min(1, input.steer || 0));
   if (run.stumble > 0) steer *= 0.2; // 踉跄时几乎不能控制
-  let turnRate = st.turnRate;
-  if (onIce) turnRate *= PHYS.iceTurnScale;
+  let turnRate = st.turnRate * (grounded ? surface.turn : 1); // 冰面转不动，草地转得更狠
   if (run.airborne) turnRate *= PHYS.airSteer;
   const da = steer * st.maxAngle - run.a;
   run.a += Math.sign(da) * Math.min(Math.abs(da), turnRate * dt);
-  // 运动方向追随朝向（抓地力越小，滞后越明显 = 打滑）
-  const grip = run.airborne ? st.grip * 0.055 : onIce ? st.iceGrip : st.grip;
+  // 运动方向追随朝向（抓地力越小，滞后越明显 = 打滑）：冰面 / 湖面用滑盆的冰面抓地力
+  let grip = st.grip;
+  if (run.airborne) grip *= PHYS.airGripScale;
+  else if (surface.grip === 'ice') grip = st.iceGrip;
+  else if (surface.grip === 'lake') grip = st.iceGrip * LAKE_GRIP;
+  else grip *= surface.grip;
+  run.grip = grip;
   run.m += (run.a - run.m) * Math.min(1, grip * dt);
   const slip = Math.abs(run.a - run.m);
   run.slip = slip;
 
   // ---------- 速度：重力沿坡分量、雪面摩擦、空气阻力、压弯刮雪 ----------
   const slope = tr.surfaceSlopeAt(run.s, run.d);
-  // 横向爬上半管碗壁或弯道外侧坡时会受到向心回滑分力
-  const ground = !run.airborne;
+  // 横向爬上半管碗壁、U 形槽壁或弯道外侧坡时会受到向心回滑分力
+  const ground = grounded;
   const crossSlope = ground && (tr.hasBanks || tr.hasCamber) ? tr.bankAt(run.s, run.d - 0.5) - tr.bankAt(run.s, run.d + 0.5) : 0;
   if (crossSlope) run.m += crossSlope * G * dt / Math.max(4, run.v);
   // 柔和弯道离心力：高速弯道给外侧离心趋势
@@ -340,9 +354,8 @@ export function stepRun(run, input, dt, ev) {
   if (run.airborne) {
     acc = -st.dragK * (st.airDragMul || 1) * run.v * run.v; // 空中只有空气阻力
   } else {
-    let mu = st.mu;
-    if (onIce) mu *= PHYS.iceMuScale;
-    if (inDeep) mu += PHYS.deepSnowMu * (st.deepScale ?? 1);
+    let mu = st.mu * surface.mu; // 路面摩擦倍率：冰湖最滑，草地最涩
+    if (kind === 'deep') mu += PHYS.deepSnowMu * (st.deepScale ?? 1);
     // 心流极速：雪面零摩擦。速度仍然只由重力和空气阻力决定，不会凭空加速。
     if (run.feverT > 0) mu = 0;
     const sa = Math.sin(run.a);
@@ -372,6 +385,7 @@ export function stepRun(run, input, dt, ev) {
   const windK = Math.max(0.25, Math.min(1, run.v / 16));
   run.d += (run.v * scale * Math.sin(run.m) + run.wind * windK) * dt;
   if (run.s > run.maxS) run.maxS = run.s;
+  if (grounded && run.trails) run.trails.mark(run.s, run.d); // 贴地滑过的地方留下滑痕
 
   // ---------- 竖直方向（腾空 / 落地 / 跳台） ----------
   advanceHeight(run, previous, slope, dt, ev);
@@ -433,7 +447,7 @@ export function stepRun(run, input, dt, ev) {
     const mk = markers[i];
     if (!mk.hit && prevS < mk.s && run.s >= mk.s) {
       mk.hit = true;
-      ev.push({ type: 'marker', at: mk.at ?? mk.s, big: mk.big });
+      ev.push({ type: 'marker', at: mk.at ?? mk.s, big: mk.big, biome: mk.biome });
     }
   }
 

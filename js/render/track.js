@@ -1,20 +1,24 @@
 // =============================================================
 // track.js —— 无限雪山的 3D 场景（按 128 米分块流式加载）
 // 山没有尽头，所以场景只保留“身边”的几块：身后 1 块、身前 4 块（雾最远三百多米，4 块 = 512 米）。
-// 每滑进新的一块就补建一块，滑出去的就整块释放；回到起点或切换雪场皮肤时原地重建。
-// 每一块里有：地形网格、冰面/深雪覆盖层、加速带、跳台、旗门与里程拱门、障碍物、金币、鱼干、
-// 路边树林、远山、夜间路灯、雪村小屋、弹跳垫、半管压边。
+// 每滑进新的一块就补建一块，滑出去的就整块释放；切换雪场皮肤时原地重建。
+// 每一块里有：地形网格（雪道 + 两侧雪堤；和另一段路并排的那一侧铺成半坡，中间补上接缝）、
+// 冰面/深雪覆盖层、加速带、跳台、旗门与里程拱门、障碍物、金币、鱼干、路边树林、远山、夜间路灯、
+// 雪村小屋、弹跳垫、半管压边，以及路段类型自己的样子（隧道、草坡、冰湖……见 biomes.js）。
 // =============================================================
 import * as THREE from '../../vendor/three.module.min.js';
 import { SLING, PHYS, MILESTONES, slingTier } from '../core/config.js';
 import { save } from '../core/storage.js';
-import { CHUNK_LEN, sliceRange } from '../core/levels.js';
+import { CHUNK_LEN, sliceRange, ROUTE_LOOKAHEAD, placePeaks, hash, SOLID_BLOCKS } from '../core/levels.js';
+import { BANK_WIDTH, CAP_LOOKAHEAD } from '../core/trackdata.js';
 import { obstacleD } from '../core/physics.js';
 import { buildScenery, createSceneryAssets, createSpray } from './adventure.js';
 import {
   flatMat, InstancedSet, treeParts, rockParts, moundParts, mountainParts, coinParts, createFish, createSnowman,
   createSnowball, createSlingPosts, createMarkerGate, boostTexture, trackTexture, flagParts as flagPartsOf, windsockParts, textTexture,
 } from './models.js';
+import { buildBiomes, buildFrozenTrail } from './biomes.js';
+import { grassParts, reedParts, crystalParts, icicleParts, iceSpikeParts, seracParts, wideRockParts, poleParts } from './props.js';
 
 /** 跳台最高点的高度（物理起跳也从这个高度开始） */
 export const RAMP_H = PHYS.rampHeight;
@@ -22,24 +26,86 @@ export const RAMP_H = PHYS.rampHeight;
 const BEHIND = 1;
 /** 身前保留的分块数 */
 const AHEAD = 4;
-/** 雪道表面的横向顶点数，加上两侧雪堤各 4 个 */
-const COLS = 9;
+/** 雪道表面的横向顶点数（U 形槽的壁要有足够的点才画得圆），加上两侧雪堤各 4 个 */
+const COLS = 15;
 const P = COLS + 8;
 /** 每 100 米一块里程牌 */
 const MARK_SMALL = 100;
+/** 远山要等路线生成到这一块末尾再往前这么远才摆：后面的路还会在弯心附近从这一块旁边经过，
+ *  最多再过一个段落 + 让位的提前量。加上流式加载最多领先玩家 640 米，正好在 ROUTE_LOOKAHEAD 之内 */
+const PEAK_LOOKAHEAD = ROUTE_LOOKAHEAD - (AHEAD + 1) * CHUNK_LEN - 60;
+/** 平时每帧最多把路线往前生成这么多米（开局 / 换皮肤时一口气生成完，平时匀着来不卡帧） */
+const GEN_PER_FRAME = 420;
+/** 远山的山脚埋在路面下这么深（米） */
+const PEAK_SINK = 32;
+/** 雪堤 4 个点离雪道边缘的距离（米），以及它们相对路面的基础高度和随机起伏的幅度 */
+const BANK_OFF = [1.2, 4, 12, BANK_WIDTH];
+const BANK_BASE = [0.4, 1.5, 4.5, 11];
+const BANK_NOISE = [0, 0.6, 2, 5];
+/** 和另一段路并排时铺成半坡：4 个点在“雪道边缘 → 两路中间”方向上的比例 */
+const SLOPE_AT = [0.07, 0.2, 0.5, 1];
+/** 路面材质的着色（叠在雪道贴图上）：雪面不动，冰面偏冰蓝，草地偏枯黄 */
+const TINT = { ice: 0xd2f1ff, lake: 0xc9ecff, grass: 0xd9dfa6, rime: 0xdcf5ee };
+const TINTS = new Map();
 
-/** 简单的确定性随机数（用于装饰物摆放，保证每次一样） */
-function hash(n) {
-  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
-  return x - Math.floor(x);
+/** 某一段路（展开后的路段对象）到哪里为止：下一段的起点，最后一段就到当前已生成的里程 */
+export function bandEnd(mountain, band) {
+  const next = mountain.bands.find((b) => b.from > band.from);
+  return next ? next.from : mountain.s;
 }
 
-/** 路边的树、屋子长在地形带上的高度：离路边越远地势越高（和 profile() 里的雪堤断面一致） */
-function bankHeight(off) {
-  return off < 4 ? 1.4 : off < 12 ? 1.4 + ((off - 4) / 8) * 3.1 : 4.5 + ((off - 12) / 22) * 6.5;
+/**
+ * 第 i 行（整数米）某一侧雪堤的 4 个点：离中心线的横向距离和相对路面的高度，从里往外。
+ * 和另一段路并排的那一侧不堆雪堤，而是铺成半坡，最外面那个点落在两路的中间高度上
+ * （谁算并排、离多远见 trackdata.sideSlopeAt）。
+ * @param {import('../core/trackdata.js').TrackData} track
+ * @param {number} side −1 左 / +1 右
+ * @returns {{d:number[], h:number[], slope:object|null}}
+ */
+export function bankPoints(track, i, side) {
+  const half = track.halfAt(i);
+  const slope = track.sideSlopeAt(i, side);
+  const d = [0, 0, 0, 0], h = [0, 0, 0, 0];
+  for (let q = 0; q < 4; q++) {
+    let off = BANK_OFF[q];
+    let high = BANK_BASE[q] + (BANK_NOISE[q] ? hash(i * 13 + (side < 0 ? 4 - q : 4 + q)) - 0.5 : 0) * BANK_NOISE[q];
+    if (slope) {
+      const k = 1 - slope.blend;
+      off += (SLOPE_AT[q] * (slope.reach - half) - off) * k;
+      high += (slope.rise * SLOPE_AT[q] - high) * k;
+    }
+    d[q] = half + off;
+    h[q] = high;
+  }
+  return { d, h, slope };
 }
 
-const TAU = Math.PI * 2;
+/** 路边某处（离中心线 d 米，在雪堤上）的雪堤相对路面多高：雪堤外面保持最外一点的高度 */
+export function bankHeightAt(track, i, d) {
+  const { d: off, h } = bankPoints(track, i, d < 0 ? -1 : 1);
+  const x = Math.abs(d);
+  const half = track.halfAt(i);
+  if (x <= half) return 0;
+  let prevOff = half, prevH = 0;
+  for (let q = 0; q < 4; q++) {
+    if (x <= off[q]) return prevH + ((h[q] - prevH) * (x - prevOff)) / Math.max(0.01, off[q] - prevOff);
+    prevOff = off[q];
+    prevH = h[q];
+  }
+  return prevH;
+}
+
+/** 路面材质的着色（THREE.Color，按材质缓存） */
+function surfaceTint(kind) {
+  if (!TINT[kind]) return null;
+  if (!TINTS.has(kind)) TINTS.set(kind, new THREE.Color(TINT[kind]));
+  return TINTS.get(kind);
+}
+
+/** 一条接缝的积攒器：pos / col / idx，prev 是上一行的起点下标 */
+function seamStore() {
+  return { pos: [], col: [], idx: [], prev: -2, start: 0 };
+}
 
 /** 一块 128 米的场景：建好后自己负责每帧同步和释放 */
 class ChunkView {
@@ -53,10 +119,12 @@ class ChunkView {
     this.track = world.track;
     this.s0 = ci * CHUNK_LEN;
     this.s1 = this.s0 + CHUNK_LEN;
-    this.track.ensure(this.s1 + 2);
+    this.track.ensure(this.s1 + 2); // 雪堤往哪边让、路面长什么样都已经定下来了（World.stream 只在定下来之后才建这一块）
     this.body = new THREE.Group();
     this.awake = false;
     this.knock = new Map();
+    this.peaked = false;
+    this.trailMesh = null;
     this.buildTerrain();
     this.buildZones();
     this.buildBoosts();
@@ -66,67 +134,97 @@ class ChunkView {
     this.buildObstacles();
     this.buildPickups();
     this.buildDecor();
+    this.buildTrail();
+    buildBiomes(this, world);
     buildScenery(this, world);
     this.spray = createSpray(this, world);
     world.root.add(this.body);
   }
 
-  /** 某个采样点的横断面：中间 9 个点在雪道表面上，两侧各 4 个点描述逐渐抬高的雪堤 */
+  /** 这一行雪道边缘被抬高了多少（槽壁 / 内倾）：整排雪堤都跟着抬 */
+  edgeLift(i, side) {
+    return this.track.bankAt(i, side * this.track.halfAt(i));
+  }
+
+  /** 某个采样行的横断面：中间 COLS 个点在雪道表面上，两侧各 4 个点描述雪堤 */
   profile(i) {
     const tr = this.track;
-    const half = tr.wd[i] * 0.5;
-    const n = (k) => hash(i * 13 + k) - 0.5;
-    const pts = [
-      [-(half + 34), 11 + n(1) * 5, 1], [-(half + 12), 4.5 + n(2) * 2, 1], [-(half + 4), 1.5 + n(3) * 0.6, 1], [-(half + 1.2), 0.4, 1],
-    ];
-    for (let k = 0; k < COLS; k++) pts.push([-half + (2 * half * k) / (COLS - 1), 0, 0]);
-    pts.push([half + 1.2, 0.4, 1], [half + 4, 1.5 + n(4) * 0.6, 1], [half + 12, 4.5 + n(5) * 2, 1], [half + 34, 11 + n(6) * 5, 1]);
-    if (tr.hasBanks || tr.hasCamber) {
-      for (const p of pts) {
-        const lift = tr.bankAt(i, p[0] < -half ? -half : p[0] > half ? half : p[0]);
-        if (lift > 0) p[1] += lift;
-      }
+    const half = tr.halfAt(i);
+    const left = bankPoints(tr, i, -1), right = bankPoints(tr, i, 1);
+    const liftL = this.edgeLift(i, -1), liftR = this.edgeLift(i, 1);
+    const pts = [];
+    for (let q = 3; q >= 0; q--) pts.push({ d: -left.d[q], h: left.h[q], lift: liftL, bank: 1 });
+    for (let k = 0; k < COLS; k++) {
+      const d = -half + (2 * half * k) / (COLS - 1);
+      pts.push({ d, h: 0, lift: tr.bankAt(i, d), bank: 0 });
     }
+    for (let q = 0; q < 4; q++) pts.push({ d: right.d[q], h: right.h[q], lift: liftR, bank: 1 });
     return pts;
   }
 
-  /** 这一块的地形网格（每 2 米一行；首尾两行和相邻分块重合，接缝处不会裂开） */
+  /** (s, d) 处的地形比中心线高多少：雪道里的槽壁 / 内倾，加上雪堤 */
+  groundY(s, d) {
+    const tr = this.track;
+    const x = Math.min(this.s1, Math.max(this.s0, s));
+    const half = tr.widthAt(x) * 0.5;
+    const edge = d < -half ? -half : d > half ? half : d;
+    return tr.bankAt(x, edge) + (d === edge ? 0 : bankHeightAt(tr, Math.round(x), d));
+  }
+
+  /** 路边（离雪道边缘 off 米）某处的地形比中心线高多少 */
+  edgeY(s, side, off) {
+    return this.groundY(s, side * (this.track.widthAt(s) * 0.5 + off));
+  }
+
+  /** 把物体贴着地形放到赛道坐标 (s, d) 上，再抬高 lift，朝向赛道前进方向 */
+  placeOnGround(obj, s, d, lift = 0) {
+    this.track.toWorld(s, d, this.groundY(s, d) + lift, obj.position);
+    obj.rotation.y = -this.track.headingAt(s);
+  }
+
+  /** 这一块的地形网格（每 2 米一行；首尾两行和相邻分块重合，接缝处不会裂开），外加并排两路之间的接缝 */
   buildTerrain() {
     const tr = this.track;
     const world = this.world;
-    const theme = world.theme;
     const rows = [];
     for (let i = this.s0; i < this.s1; i += 2) rows.push(i);
     rows.push(this.s1);
     const count = rows.length;
-    const cSnow = new THREE.Color(theme.snow);
+    const cSnow = new THREE.Color(world.theme.snow);
     const cBank = new THREE.Color(world.night ? 0xb3c3e0 : 0xffffff);
     const tmp = new THREE.Color();
     const pos = new Float32Array(count * P * 3);
     const col = new Float32Array(count * P * 3);
     const uv = new Float32Array(count * P * 2);
+    const seams = { '-1': seamStore(), 1: seamStore() };
+    const nose = seamStore(); // U 形弯的鼻尖
     for (let r = 0; r < count; r++) {
       const i = rows[r];
       const pts = this.profile(i);
-      const half = tr.wd[i] * 0.5;
+      const half = tr.halfAt(i);
+      const tint = surfaceTint(tr.surfaceAt(i));
       for (let c = 0; c < P; c++) {
-        const [d, h, type] = pts[c];
+        const p = pts[c];
         const k3 = (r * P + c) * 3;
         const k2 = (r * P + c) * 2;
-        tr.toWorld(i, d, h, world._v);
+        tr.toWorld(i, p.d, p.h + p.lift, world._v);
         pos[k3] = world._v.x;
         pos[k3 + 1] = world._v.y;
         pos[k3 + 2] = world._v.z;
-        uv[k2] = (d / Math.max(4, half)) * 1.6;
+        uv[k2] = (p.d / Math.max(4, half)) * 1.6;
         uv[k2 + 1] = i / 6.5;
-        tmp.copy(type === 0 ? cSnow : cBank);
-        if (type === 0 && h > 0.35) tmp.lerp(world.pipeTint, Math.min(0.42, h * 0.11));
+        tmp.copy(p.bank ? cBank : cSnow);
+        if (!p.bank && tint) tmp.lerp(tint, 0.5);
+        if (!p.bank && p.lift > 0.35) tmp.lerp(world.pipeTint, Math.min(0.42, p.lift * 0.11));
         const shade = 0.94 + hash(i * 7 + c) * 0.08;
         col[k3] = tmp.r * shade;
         col[k3 + 1] = tmp.g * shade;
         col[k3 + 2] = tmp.b * shade;
       }
+      this.seamRow(seams[-1], -1, i, cBank);
+      this.seamRow(seams[1], 1, i, cBank);
     }
+    this.nose(nose, cBank);
     const idx = new Uint32Array((count - 1) * (P - 1) * 6);
     let p = 0;
     for (let r = 0; r < count - 1; r++) {
@@ -144,13 +242,97 @@ class ChunkView {
     geo.computeVertexNormals();
     geo.computeBoundingSphere();
     this.body.add(new THREE.Mesh(geo, world.assets.terrain));
+    this.seamMesh([seams[-1], seams[1], nose], world);
+  }
+
+  /**
+   * 第 i 行要是和身后某一段路并排（对面那一行的里程更小），就在两段路之间补一截接缝。
+   * 两边的雪坡最外一点都落在两路的中间高度上，这里把它们连起来，中间再鼓起一点做成圆脊。
+   * 对面在身后的那一行负责补，所以每一段接缝只补一次。弯心弧上的行对面是鼻尖，不在这里补。
+   */
+  seamRow(seam, side, i, color) {
+    const tr = this.track;
+    const world = this.world;
+    const slope = tr.sideSlopeAt(i, side);
+    if (!slope || slope.face < 0 || slope.face >= i) return; // 鼻尖那一圈由扇面盖住；对面在身后（里程更小）的那一行才负责铺接缝
+    const near = bankPoints(tr, i, side);
+    const j = slope.face;
+    const sideJ = sideOf(tr, j, tr.cx[i], tr.cz[i]) || -side; // 对面那一行朝向这一行的方向
+    const far = bankPoints(tr, j, sideJ);
+    tr.toWorld(i, side * near.d[3], near.h[3] + this.edgeLift(i, side), world._v);
+    const ax = world._v.x, ay = world._v.y, az = world._v.z;
+    tr.toWorld(j, sideJ * far.d[3], far.h[3] + this.edgeLift(j, sideJ), world._v);
+    const bx = world._v.x, by = world._v.y, bz = world._v.z;
+    const gap = Math.hypot(ax - bx, az - bz);
+    if (gap < 0.2) return; // 两边已经贴上了
+    const base = seam.pos.length / 3;
+    seam.pos.push(ax, ay, az, (ax + bx) / 2, (ay + by) / 2 + Math.min(1.6, gap * 0.14), (az + bz) / 2, bx, by, bz);
+    for (let k = 0; k < 3; k++) seam.col.push(color.r, color.g, color.b);
+    // 上一行（2 米前）也补过接缝才连成面
+    if (i - seam.prev === 2) {
+      const q = seam.start;
+      seam.idx.push(q, base, q + 1, base, base + 1, q + 1, q + 1, base + 1, q + 2, base + 1, base + 2, q + 2);
+    }
+    seam.prev = i;
+    seam.start = base;
+  }
+
+  /**
+   * U 形弯的鼻尖：弯心弧每一行内侧的雪坡最外一点围成一个小圆（离弧心 r − reach 米），
+   * 中间用一把扇面盖住。弧的中点落在哪一块，就由那一块来画。
+   */
+  nose(store, color) {
+    const tr = this.track;
+    const world = this.world;
+    for (const h of this.world.mountain.hairpins) {
+      const mid = (h.s0 + h.s1) >> 1;
+      if (mid < this.s0 || mid >= this.s1) continue;
+      const inner = h.side; // 弯心在弧的哪一侧，那一侧就是内侧
+      const base = store.pos.length / 3;
+      let sum = 0, ring = 0;
+      for (let i = (h.s0 + 1) & ~1; i <= h.s1; i += 2) {
+        const slope = tr.sideSlopeAt(i, inner);
+        if (!slope) continue;
+        const bank = bankPoints(tr, i, inner);
+        tr.toWorld(i, inner * bank.d[3], bank.h[3] + this.edgeLift(i, inner), world._v);
+        store.pos.push(world._v.x, world._v.y, world._v.z);
+        store.col.push(color.r, color.g, color.b);
+        sum += world._v.y;
+        ring++;
+      }
+      if (ring < 3) continue;
+      tr.toWorld(mid, h.side * h.r, 0, world._v);
+      store.pos.push(world._v.x, sum / ring, world._v.z); // 弧心：高度取圆周的平均
+      store.col.push(color.r, color.g, color.b);
+      for (let k = 0; k < ring - 1; k++) store.idx.push(base + ring, base + k, base + k + 1);
+    }
+  }
+
+  /** 把接缝和鼻尖拼成一个网格（双面、平滑着色：三角扇按平面着色会显出一排褶皱） */
+  seamMesh(seams, world) {
+    const pos = [], col = [], idx = [];
+    for (const seam of seams) {
+      if (!seam.idx.length) continue;
+      const offset = pos.length / 3;
+      pos.push(...seam.pos);
+      col.push(...seam.col);
+      for (const index of seam.idx) idx.push(index + offset);
+    }
+    if (!idx.length) return;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.setIndex(idx);
+    geo.computeVertexNormals();
+    geo.computeBoundingSphere();
+    this.body.add(new THREE.Mesh(geo, world.seamMat));
   }
 
   /** 生成一条贴着雪道的带状网格（冰面、深雪、加速带），只画落在本块范围内的那一段 */
   ribbon(from, to, d0, d1, lift, bump = null) {
     const tr = this.track;
     const steps = Math.max(1, Math.ceil(to - from));
-    const cols = Math.max(1, Math.min(14, Math.ceil((d1 - d0) / 2)));
+    const cols = Math.max(1, Math.min(26, Math.ceil((d1 - d0) / 1.5)));
     const pos = [];
     const uv = [];
     for (let r = 0; r <= steps; r++) {
@@ -189,10 +371,10 @@ class ChunkView {
       if (z.s1 <= this.s0 || z.s0 >= this.s1) continue;
       const from = Math.max(z.s0, this.s0), to = Math.min(z.s1, this.s1);
       if (z.type === 'ice') {
-        this.body.add(new THREE.Mesh(this.ribbon(from, to, z.d0, z.d1, 0.03), world.assets.ice));
+        this.body.add(new THREE.Mesh(this.ribbon(from, to, z.d0, z.d1, 0.07), world.assets.ice));
       } else if (z.type === 'deep') {
         const bump = (s, d) => 0.15 + hash(Math.round(s * 3) * 31 + Math.round(d * 3)) * 0.4;
-        this.body.add(new THREE.Mesh(this.ribbon(from, to, z.d0, z.d1, 0.05, bump), world.assets.deep));
+        this.body.add(new THREE.Mesh(this.ribbon(from, to, z.d0, z.d1, 0.06, bump), world.assets.deep));
       } else {
         for (let s = from; s < to; s += 36) {
           socks.push([Math.max(s, this.s0), -1, Math.sign(z.strength)], [Math.min(s + 18, this.s1), 1, Math.sign(z.strength)]);
@@ -210,9 +392,9 @@ class ChunkView {
     }
   }
 
-  /** 在赛道位置放一个实例 */
+  /** 在赛道位置放一个实例（落在地形上：雪堤上的东西也贴着雪堤） */
   place(set, slot, s, d, lift, scale, world) {
-    this.track.toWorld(s, d, this.track.bankAt(s, d) + lift, world._v);
+    this.track.toWorld(s, d, this.groundY(s, d) + lift, world._v);
     world._q.setFromEuler(world._e.set(0, -this.track.headingAt(s), 0));
     world._s.setScalar(scale);
     world._m.compose(world._v, world._q, world._s);
@@ -225,7 +407,7 @@ class ChunkView {
     for (const b of sliceRange(this.world.mountain.boosts, this.s0 - 24, this.s1)) {
       if (b.s + b.len <= this.s0 || b.s >= this.s1) continue;
       const from = Math.max(b.s, this.s0), to = Math.min(b.s + b.len, this.s1);
-      const geo = this.ribbon(from, to, b.d - b.w * 0.5, b.d + b.w * 0.5, 0.06);
+      const geo = this.ribbon(from, to, b.d - b.w * 0.5, b.d + b.w * 0.5, 0.09);
       this.body.add(new THREE.Mesh(geo, world.assets.boost));
     }
   }
@@ -281,15 +463,17 @@ class ChunkView {
     this.body.add(new THREE.Mesh(sg, world.assets.rampSide));
   }
 
-  /** 里程牌与拱门：每 100 米路边一块牌子，每 500 米横跨雪道一道拱门，里程碑换成金色 */
+  /** 里程牌与拱门：每 100 米路边一块牌子，每 500 米横跨雪道一道拱门，里程碑换成金色，路段开头写着路段的名字 */
   buildMarkers() {
     const world = this.world;
     const tr = this.track;
     for (const m of sliceRange(this.world.mountain.markers, this.s0, this.s1)) {
       if (m.big) {
-        const gold = MILESTONES.some((x) => x.at === m.s);
-        const gate = createMarkerGate(tr.widthAt(m.s), `${m.s} 米`, gold ? 0xffb300 : 0x1e88e5, gold ? '#e0a000' : '#1e88e5');
-        world.placeOnTrack(gate, m.s, 0, 0);
+        const band = m.biome != null ? this.world.mountain.bands.find((b) => b.index === m.biome) : null;
+        const gold = !band && MILESTONES.some((x) => x.at === m.s);
+        const label = band ? band.name : `${m.s} 米`;
+        const gate = createMarkerGate(tr.widthAt(m.s) + (band ? 1.2 : 0), label, band ? band.color : gold ? 0xffb300 : 0x1e88e5, band ? band.ink : gold ? '#e0a000' : '#1e88e5');
+        this.placeOnGround(gate, m.s, 0);
         this.body.add(gate);
       } else {
         const half = tr.widthAt(m.s) * 0.5;
@@ -304,7 +488,7 @@ class ChunkView {
               new THREE.MeshBasicMaterial({ map: textTexture(String(m.s), 128, 64, '#ffffff', '#1b4a80') })]
           ).translateY(1.5)
         );
-        world.placeOnTrack(sign, m.s, off, 0);
+        this.placeOnGround(sign, m.s, off);
         this.body.add(sign);
       }
     }
@@ -335,8 +519,8 @@ class ChunkView {
     for (const [color, list] of byColor) {
       const fset = new InstancedSet(world.flagParts(color), list.length);
       list.forEach((f, k) => {
-        this.track.toWorld(f.s, f.d, this.track.bankAt(f.s, f.d), world._v);
-        world._q.setFromEuler(world._e.set(0, -this.track.headingAt(f.s), 0));
+        tr.toWorld(f.s, f.d, this.groundY(f.s, f.d), world._v);
+        world._q.setFromEuler(world._e.set(0, -tr.headingAt(f.s), 0));
         world._s.setScalar(1);
         world._m.compose(world._v, world._q, world._s);
         fset.set(k, world._m);
@@ -350,15 +534,17 @@ class ChunkView {
     }
   }
 
-  /** 障碍物：树/石头/雪包按种类合批；雪人、滚雪球是单独的网格，每帧动 */
+  /** 障碍物：树/石头/雪包/冰锥/冰塔按种类合批；雪人、滚雪球是单独的网格，每帧动 */
   buildObstacles() {
     const world = this.world;
-    const tr = this.track;
     const obs = sliceRange(this.world.mountain.obstacles, this.s0, this.s1);
-    const groups = { tree: [], rock: [], mound: [], mover: [] };
-    for (const o of obs) groups[o.type === 'snowman' || o.type === 'snowball' ? 'mover' : o.type === 'tree' ? 'tree' : o.type === 'rock' ? 'rock' : 'mound'].push(o);
+    const groups = { mover: [] };
+    for (const kind of SOLID_BLOCKS) groups[kind] = [];
+    for (const o of obs) {
+      groups[o.type === 'snowman' || o.type === 'snowball' ? 'mover' : SOLID_BLOCKS.includes(o.type) ? o.type : 'mound'].push(o);
+    }
     this.statics = [];
-    for (const kind of ['tree', 'rock', 'mound']) {
+    for (const kind of SOLID_BLOCKS) {
       const list = groups[kind];
       if (!list.length) continue;
       const set = new InstancedSet(world.assets[kind], list.length);
@@ -398,29 +584,40 @@ class ChunkView {
     });
   }
 
-  /** 装饰：按空间分块实例化生态树林、远山、夜间路灯 */
+  /** 装饰：按空间分块实例化生态树林、夜间路灯。隧道那几段不种树，冰湖岸边只留稀疏几棵 */
   buildDecor() {
     const world = this.world;
     const tr = this.track;
     const m = this.world.mountain;
     const spots = [];
     const inVillage = (s) => m.villages.some((v) => Math.abs(s - v.s) < 26);
+    /** s 处的路段是不是某种类型（tunnel / lake） */
+    const kindAt = (s, flag) => m.bands.some((b) => b[flag] && s >= b.from - 6 && s < bandEnd(m, b) + 6);
+    /** 一棵树：只能落在雪堤上，不能越过雪堤的外沿（和另一段路并排的那一侧是半坡，站不住） */
+    const addTree = (s, d, sc) => {
+      const i = Math.floor(s);
+      const half = tr.halfAt(i);
+      const side = d < 0 ? -1 : 1;
+      const edge = Math.min(Math.abs(d), tr.bankReach(i, side) - 0.9);
+      if (edge < half + 1.5) return;
+      spots.push({ s, d: side * edge, lift: tr.bankAt(s, side * half) + bankHeightAt(tr, i, side * edge) - 0.2, sc });
+    };
     for (let s = this.s0 + 4; s < this.s1; s += 4.8) {
       const i = Math.floor(s);
-      const half = tr.wd[i] * 0.5;
       for (const side of [-1, 1]) {
-        if (hash(s * 3 + side) < 0.36 || inVillage(s)) continue;
-        const off = 3.5 + hash(s * 5 + side * 7) * 26;
-        spots.push({ s, d: side * (half + off), h: bankHeight(off) - 0.2, sc: 0.8 + hash(s * 11 + side) * 0.9 });
+        if (hash(s * 3 + side) < 0.36 || inVillage(s) || kindAt(s, 'tunnel')) continue;
+        if (kindAt(s, 'lake') && hash(s * 5 + side * 7) < 0.7) continue;
+        const half = tr.halfAt(i);
+        const off = Math.min(3.5 + hash(s * 5 + side * 7) * 26, tr.bankReach(i, side) - half - 0.9);
+        if (off < 2.6) continue;
+        addTree(s + hash(s * 2.3 + side) * 2, side * (half + off), 0.8 + hash(s * 11 + side) * 0.9);
       }
     }
-    for (const t of sliceRange(m.trees, this.s0, this.s1)) {
-      spots.push({ s: t.s, d: t.d, h: bankHeight(Math.abs(t.d) - tr.widthAt(t.s) * 0.5) - 0.2, sc: t.size });
-    }
+    for (const t of sliceRange(m.trees, this.s0, this.s1)) addTree(t.s, t.d, t.size);
     if (spots.length) {
       const set = new InstancedSet(world.assets.tree, spots.length);
       spots.forEach((t, k) => {
-        tr.toWorld(t.s, t.d, t.h + tr.bankAt(t.s, t.d), world._v);
+        tr.toWorld(t.s, t.d, t.lift, world._v);
         world._q.setFromEuler(world._e.set(0, hash(k + t.s) * 6, 0));
         world._s.setScalar(t.sc);
         world._m.compose(world._v, world._q, world._s);
@@ -434,45 +631,50 @@ class ChunkView {
       this.body.add(set.group);
     }
 
-    // —— 远山 ——
-    const mts = [];
-    for (const side of [-1, 1]) {
-      for (let k = 0; k < 3; k++) {
-        const n = this.ci * 31 + k * 7 + (side > 0 ? 3 : 0);
-        mts.push({
-          s: this.s0 + hash(n) * 128,
-          d: side * (95 + hash(n + 1) * 110),
-          r: 50 + hash(n + 2) * 55,
-          hgt: 60 + hash(n + 3) * 95,
-        });
-      }
-    }
-    const mset = new InstancedSet(world.assets.mountain, mts.length);
-    mts.forEach((mt, k) => {
-      tr.toWorld(mt.s, mt.d, -32, world._v);
-      world._q.setFromEuler(world._e.set(0, hash(k * 5 + this.ci) * 6, 0));
-      world._s.set(mt.r, mt.hgt, mt.r);
-      world._m.compose(world._v, world._q, world._s);
-      mset.set(k, world._m);
-    });
-    mset.commit();
-    this.body.add(mset.group);
-
     // —— 夜间路灯 ——
     if (world.night) {
       const lamps = [];
       for (let s = this.s0; s < this.s1; s += 28) {
         const side = Math.floor(s / 28) % 2 ? 1 : -1;
-        const half = tr.widthAt(s) * 0.5;
-        const off = side * (half + 1.6);
-        lamps.push({ s, d: off, h: 0.6 });
+        lamps.push({ s, d: side * (tr.widthAt(s) * 0.5 + 1.6) });
       }
       const lset = new InstancedSet(world.assets.lamp, lamps.length);
-      lamps.forEach((l, k) => this.place(lset, k, l.s, l.d, l.h, 1, world));
+      lamps.forEach((l, k) => this.place(lset, k, l.s, l.d, 0.6, 1, world));
       lset.commit();
       for (const p of lset.parts) p.im.frustumCulled = true;
       this.body.add(lset.group);
     }
+  }
+
+  /**
+   * 远山：一块左右各 3 座。落点由 placePeaks 按“离所有路段都足够远”挑好 —— 盘山道一路往前，
+   * 后面的路还会从这一块旁边经过，所以要等路线生成到前面足够远（World.sync 到时候才调用这里）。
+   */
+  buildPeaks(world) {
+    this.peaked = true;
+    const tr = this.track;
+    const peaks = placePeaks(tr, this.ci).filter(Boolean);
+    if (!peaks.length) return;
+    const mset = new InstancedSet(world.assets.mountain, peaks.length);
+    peaks.forEach((mt, k) => {
+      tr.toWorld(mt.s, mt.d, -PEAK_SINK, world._v);
+      world._q.setFromEuler(world._e.set(0, hash(k * 5 + this.ci) * 6, 0));
+      world._s.set(mt.r, mt.h, mt.r);
+      world._m.compose(world._v, world._q, world._s);
+      mset.set(k, world._m);
+    });
+    mset.commit();
+    this.body.add(mset.group);
+  }
+
+  /** 上一局留下、已经冻硬的滑痕（每换一局重画一次） */
+  buildTrail() {
+    if (this.trailMesh) {
+      this.body.remove(this.trailMesh);
+      this.trailMesh.geometry.dispose();
+      this.trailMesh = null;
+    }
+    this.trailMesh = buildFrozenTrail(this, this.world);
   }
 
   /** 重开一局：金币归位、扶正被撞倒的障碍、旗门光带重新出现 */
@@ -612,18 +814,27 @@ class ChunkView {
     const world = this.world;
     world.root.remove(this.body);
     const resources = new Set();
-    this.body.traverse((object) => {
-      if (object.isInstancedMesh) object.dispose();
-      if (object.geometry && !world.sharedGeo.has(object.geometry)) resources.add(object.geometry);
-      const mats = object.material ? (Array.isArray(object.material) ? object.material : [object.material]) : [];
-      for (const material of mats) {
-        if (world.sharedMat.has(material)) continue;
-        if (material.map && !world.sharedTex.has(material.map)) resources.add(material.map);
-        resources.add(material);
-      }
-    });
+    this.body.traverse((object) => fromObject(object, world, resources));
     for (const resource of resources) resource.dispose();
     this.body.clear();
+  }
+}
+
+/** 第 j 行朝第 i 行的那一侧：−1 左 / +1 右 */
+function sideOf(track, j, x, z) {
+  const dot = (x - track.cx[j]) * Math.cos(track.hd[j]) + (z - track.cz[j]) * Math.sin(track.hd[j]);
+  return dot < 0 ? -1 : 1;
+}
+
+/** 把一个物体独占的几何体 / 材质 / 贴图收进 set（共享资源清单里的不算） */
+function fromObject(object, world, set) {
+  if (object.isInstancedMesh) object.dispose();
+  if (object.geometry && !world.sharedGeo.has(object.geometry)) set.add(object.geometry);
+  const mats = object.material ? (Array.isArray(object.material) ? object.material : [object.material]) : [];
+  for (const material of mats) {
+    if (world.sharedMat.has(material)) continue;
+    if (material.map && !world.sharedTex.has(material.map)) set.add(material.map);
+    set.add(material);
   }
 }
 
@@ -644,6 +855,7 @@ export class World {
     this.views = new Map();
     this.slingSpan = 6.4;
     this.lastS = 0;
+    this.trails = null; // 雪橇滑痕（core/trail.SledTrails）：上一局冻硬的那一条会画在地形上
     this._v = new THREE.Vector3();
     this._m = new THREE.Matrix4();
     this._q = new THREE.Quaternion();
@@ -653,7 +865,7 @@ export class World {
     this.makeAssets(theme);
     this.slingTier = slingTier(save.upgrades.sling);
     this.addSling();
-    this.stream(0, true);
+    this.stream(0);
   }
 
   /** 换一张雪场皮肤：原地重建所有分块 */
@@ -675,17 +887,32 @@ export class World {
   /** 本世界独占的几何体 / 材质 / 贴图（销毁时释放；flatMat 缓存和通用贴图缓存不在其中） */
   makeAssets(theme) {
     this.assets = {};
+    this.ownMats = []; // 自己 new 出来的材质（不在 flatMat 缓存里），换皮肤时要释放
+    const dark = this.night;
     const terrainMap = trackTexture(theme.trackTex || 'corduroy');
     this.assets.terrain = new THREE.MeshLambertMaterial({ map: terrainMap, vertexColors: true, flatShading: true });
     this.assets.ice = new THREE.MeshPhongMaterial({
-      color: this.night ? 0x5f8fc0 : 0x9fe0ff, shininess: 120, specular: 0xffffff, transparent: true, opacity: 0.84,
+      color: dark ? 0x5f8fc0 : 0x9fe0ff, shininess: 120, speculative: 0xffffff, transparent: true, opacity: 0.84,
     });
-    this.assets.deep = flatMat(this.night ? 0xdde6f7 : 0xffffff);
+    this.assets.deep = flatMat(dark ? 0xdde6f7 : 0xffffff);
+    this.seamMat = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: true }); // 并排两路之间的接缝、U 形弯的鼻尖
+    // 路段路面的冰光：整片湖面最亮最厚，冰川 / 隧道的冰面次之，冻雨草坡只是一层薄光，冻住的滑痕再淡一些
+    const gloss = (color, opacity) => {
+      const mat = new THREE.MeshPhongMaterial({ color, shininess: 150, specular: 0xffffff, transparent: true, opacity, depthWrite: false });
+      this.ownMats.push(mat);
+      return mat;
+    };
+    this.sheen = {
+      ice: gloss(dark ? 0x5d90bb : 0x9fdcff, 0.5),
+      lake: gloss(dark ? 0x6aa6d6 : 0x8fd3f5, 0.62),
+      rime: gloss(dark ? 0x86b4cc : 0xc4ecff, 0.24),
+      trail: gloss(dark ? 0x7fb8e6 : 0x8fe0ff, 0.55),
+    };
     const boostTex = boostTexture();
     boostTex.wrapS = boostTex.wrapT = THREE.RepeatWrapping;
     this.boostTex = boostTex;
     this.assets.boost = new THREE.MeshBasicMaterial({ map: boostTex });
-    this.assets.rampTop = flatMat(this.night ? 0xc7d6f0 : 0xeaf6ff);
+    this.assets.rampTop = flatMat(dark ? 0xc7d6f0 : 0xeaf6ff);
     this.assets.rampSide = flatMat(0xff7043);
     this.assets.tree = treeParts(theme);
     this.assets.rock = rockParts(theme);
@@ -697,24 +924,42 @@ export class World {
       { geo: new THREE.CylinderGeometry(0.08, 0.1, 3.4, 6), mat: flatMat(0x263238), matrix: new THREE.Matrix4().makeTranslation(0, 1.7, 0) },
       { geo: new THREE.SphereGeometry(0.32, 8, 6), mat: flatMat(0xffe082), matrix: new THREE.Matrix4().makeTranslation(0, 3.5, 0) },
     ];
+    // 路段类型的小模型（props.js）。icicle / serac 是路上的障碍，和 SOLID_BLOCKS 同名
+    this.assets.icicle = iceSpikeParts();
+    this.assets.serac = seracParts();
+    this.assets.stalactite = icicleParts(); // 隧道洞顶垂下来的冰锥
+    this.assets.crystal = crystalParts(dark ? 0x7fe4ff : 0x9df1ff);
+    this.assets.grass = grassParts(false);
+    this.assets.grassFrost = grassParts(true);
+    this.assets.reed = reedParts();
+    this.assets.pole = poleParts();
+    this.assets.crag = wideRockParts(theme.rock ?? 0x6f8296);
     this.scenery = createSceneryAssets();
     // 共享资源清单：分块释放时跳过它们，只有换皮肤或 World 销毁时才真正释放
     this.sharedGeo = new Set();
     this.sharedTex = new Set([terrainMap]);
-    this.sharedMat = new Set();
+    this.sharedMat = new Set(this.ownMats);
+    this.sharedMat.add(this.seamMat);
     const register = (parts) => {
       for (const p of parts) {
         this.sharedGeo.add(p.geo);
         this.sharedMat.add(p.mat);
       }
     };
-    for (const key of ['tree', 'rock', 'mound', 'mountain', 'coin', 'windsock', 'lamp']) register(this.assets[key]);
+    const shared = ['tree', 'rock', 'mound', 'mountain', 'coin', 'windsock', 'lamp', 'icicle', 'serac', 'stalactite', 'crystal', 'grass', 'grassFrost', 'reed', 'pole', 'crag'];
+    for (const key of shared) register(this.assets[key]);
     this.sharedGeo.add(this.scenery.box);
     this.sharedGeo.add(this.scenery.puff);
     this.sharedMat.add(this.scenery.surface);
     this.sharedMat.add(this.scenery.light);
     // 地形、覆盖层、加速带、跳台的材质也是所有分块共用的
     for (const key of ['terrain', 'ice', 'boost', 'deep', 'rampTop', 'rampSide']) this.sharedMat.add(this.assets[key]);
+  }
+
+  /** 接上雪橇滑痕（进游戏时调用一次；新开一局后再调一次让上一局的滑痕显形） */
+  setTrails(trails) {
+    this.trails = trails;
+    for (const view of this.views.values()) view.buildTrail();
   }
 
   /** 某种颜色的小旗部件（同色共享几何体） */
@@ -731,7 +976,7 @@ export class World {
     return this._flags.get(color);
   }
 
-  /** 把物体放到赛道坐标 (s, d, h) 上，并朝向赛道前进方向 */
+  /** 把物体放到赛道坐标 (s, d, h) 上，并朝向赛道前进方向（h 从雪道表面算，不含雪堤） */
   placeOnTrack(obj, s, d, h) {
     this.track.toWorld(s, d, h + this.track.bankAt(s, d), obj.position);
     obj.rotation.y = -this.track.headingAt(s);
@@ -753,22 +998,24 @@ export class World {
     this.root.add(this.slingPosts);
   }
 
-  /** 路边的树、屋子长在雪堤上的高度 */
-  bankHeight(off) {
-    return bankHeight(off);
-  }
-
-  /** 脚下雪面的相对高度（影子贴地用） */
+  /** 脚下雪面的相对高度（影子贴地用，只管雪道内） */
   groundHeight(s, d) {
     return this.track.bankAt(s, d) + this.track.rampHeightAt(s, d);
   }
 
   /**
    * 让“身边”的几块保持就位：缺的补上（异步时每帧最多新建一块），多余的控制释放。
-   * @param {number} s 玩家位置 @param {boolean} sync 是否一次建完（回到起点、换皮肤时）
+   * 路线会提前生成到前方 ROUTE_LOOKAHEAD 米 —— 地形让位和远山落点都要看那么远才定得下来，
+   * 所以一块地形要等“它后面 690 米的路线已经生成出来”才建（否则就等下一帧）。
+   * @param {number} s 玩家位置 @param {boolean} sync 是否一次生成完、一次建完（换皮肤时）
    */
   stream(s, sync = false) {
-    this.track.ensure(s + 4);
+    const track = this.track;
+    const want = s + ROUTE_LOOKAHEAD;
+    if (track.mountain.s < want) {
+      if (sync) track.ensure(want);
+      else track.grow(track.mountain.s - 56 + GEN_PER_FRAME); // 匀着往前生成：每帧最多 GEN_PER_FRAME 米
+    }
     const ci = Math.max(0, Math.floor(s / CHUNK_LEN));
     this.lastS = s;
     const lo = Math.max(0, ci - BEHIND), hi = ci + AHEAD;
@@ -784,6 +1031,7 @@ export class World {
     order.sort((a, b) => Math.abs(a - ci) - Math.abs(b - ci));
     let built = 0;
     for (const k of order) {
+      if (!track.capsFinalThrough((k + 1) * CHUNK_LEN)) continue; // 后面的路线还没生成到：下一帧再看
       this.views.set(k, new ChunkView(this, k));
       built++;
       if (!sync && built >= 1) break;
@@ -795,11 +1043,15 @@ export class World {
     for (const view of this.views.values()) view.reset();
   }
 
-  /** 每帧：按需加载分块，再把物理状态同步到各块 */
+  /** 每帧：按需加载分块、到时候了补摆远山，再把物理状态同步到各块 */
   sync(run, t, dt) {
     this.stream(run.s);
+    const ready = this.mountain.s - PEAK_LOOKAHEAD;
+    for (const view of this.views.values()) {
+      if (!view.peaked && view.s1 <= ready) view.buildPeaks(this);
+      view.sync(run, t, dt);
+    }
     if (this.boostTex) this.boostTex.offset.y = -((t * 1.5) % 1);
-    for (const view of this.views.values()) view.sync(run, t, dt);
   }
 
   /** 释放本世界的一切（离开这一关/换皮肤前调用） */
@@ -824,10 +1076,10 @@ export class World {
 
   disposeAssets() {
     for (const parts of Object.values(this.assets)) {
-      if (!Array.isArray(parts)) continue;
-      for (const p of parts) p.geo.dispose();
+      if (Array.isArray(parts)) for (const p of parts) p.geo.dispose();
     }
     for (const key of ['terrain', 'ice', 'boost']) this.assets[key]?.dispose();
+    this.ownMats?.forEach((mat) => mat.dispose());
     this.boostTex?.dispose();
     for (const parts of this._flags?.values() || []) for (const p of parts) p.geo.dispose();
     this.scenery?.box.dispose();
