@@ -15,7 +15,7 @@
 | 完整测试 / 构建或打包 / 最小冒烟测试 | 完整验证：`npm run check && npm run check:docs && npm run check:terrain && npm run check:progression && node tools/check-levels.mjs 1 1000`；打包：`npm run build`（生成 `dist/weixin/`、`dist/douyin/`）；最小冒烟：`node tools/check-levels.mjs` + 打开 `http://localhost:8787/` 确认 0 控制台报错。 |
 | 版本来源 / 发布渠道 / 验证用户可用的方式 | 唯一版本来源：`js/version.js`（发版时与 `package.json`、`sw.js` `VERSION` 及 `CHANGELOG.md` 同步，由 `npm run check:docs` 强制校验）；网页发布渠道：GitHub Pages（`https://link0722.github.io/ski-cat/`）+ GitHub Releases（附小游戏 zip 包）；可用性验证：线上拉取 `/js/version.js` 校验目标版本号且 `/index.html` 返回 HTTP 200。 |
 | 发布人 / 审查人 / 失败通知接收人 | 仓库维护者 `@link0722`（个人维护：确认需求、批准 AI 修复、审查并合并 PR、触发正式发布与失败处理）。 |
-| 上一个可用版本 / 回退入口 / 数据兼容限制 | 上一基线提交 `352dda3`（v2.3.x），当前版本 `v2.6.0`（`skicat-v18`）；Web 回退方式：在 `main` 上通过 `git revert <sha>` 回滚并递增 `sw.js` 的 `VERSION` 重新部署（不可强推覆盖历史）；存档兼容限制：客户端 `localStorage['skicat.save.v1']` 迁移（`js/core/storage.js`）不可逆，升级存档结构时必须保留向后兼容迁移逻辑。 |
+| 上一个可用版本 / 回退入口 / 数据兼容限制 | 上一基线提交 `352dda3`（v2.3.x），当前版本 `v2.6.1`（`skicat-v19`）；Web 回退方式：在 `main` 上通过 `git revert <sha>` 回滚并递增 `sw.js` 的 `VERSION` 重新部署（不可强推覆盖历史）；存档兼容限制：客户端 `localStorage['skicat.save.v1']` 迁移（`js/core/storage.js`）不可逆，升级存档结构时必须保留向后兼容迁移逻辑。 |
 | AI 可处理目录 / 禁止修改范围 / 单次资源上限 | 允许目录（需维护者单次授权指定子集）：`js/core/`（不含 `storage.js` 迁移结构）、`js/game/`、`js/render/`、`js/ui/`、`css/`、`tools/`、`docs/`；禁止 AI 修改：`.github/`、`package.json`、`package-lock.json`、`vendor/`、`minigame/`、`js/core/storage.js` 迁移逻辑、任何发布/支付凭据配置；单次上限：超时 15 分钟、最多尝试 2 轮修复、只创建/更新 1 个草稿 PR、严禁自动合并或自动发版。 |
 
 ## 进度与证据记录
