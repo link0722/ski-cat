@@ -1,6 +1,6 @@
 {
-  "version": "2.5.1",
-  "sha": "c6f0aacaf893a0f02cb6d79aa90e6748078932b1",
+  "version": "2.6.0",
+  "sha": "b8ed7eabc002106536709a96f29351dd9a38dd03",
   "channel": "web-pages",
   "liveUrl": "https://link0722.github.io/ski-cat/",
   "notesFile": "CHANGELOG.md",
@@ -8,10 +8,10 @@
     {
       "issue": 1,
       "pr": 2,
-      "status": "resolved",
-      "closeOnRelease": true,
-      "summary": "独立跳跃键已默认开启并移至屏幕左侧；支持短按普通起跳、长按起跳后触发 3D 空中空翻与落地加速；在「设置」新增「跳跃键位置：左侧 / 右侧」切换选项。",
-      "verifySteps": "1. 打开游戏在「设置」底部确认版本为 v2.5.1，核对「独立跳跃键：开」「跳跃键位置：左侧」；2. 进入任意关卡滑行，短按左侧跳跃键测试普通起跳，长按跳跃键测试 3D 空中空翻与落地加速；3. 可在「设置」切换跳跃键至右侧确认位置生效。"
+      "status": "dropped",
+      "closeOnRelease": false,
+      "summary": "Issue #1 的独立跳跃键与空中空翻原本在 v2.5.1 落地；v2.6.0 取消关卡、改为无限雪山，操控简化为纯转向，跳跃键与空翻整体移除，这一条不再按“已修复”回访。",
+      "verifySteps": "无需验证：游戏内已没有跳跃键；进入滑行后用屏幕右侧的转向圆环（电脑 ←/→）左右转向即可。"
     }
   ]
 }
