@@ -38,6 +38,9 @@ export const platform = {
   /** 抖音的 WebAudio 没有滤波器，也不保证能按时间表调度音量和频率：音效自动降级 */
   audio: { schedule: false, filter: false },
 
+  /** 开发环境：小游戏包永远是正式环境，调试面板和调试快捷键都不可用 */
+  dev: false,
+
   /** 环境不支持 WebGL2 时给玩家看的提示 */
   hint: ['请把抖音升级到最新版后再试'],
 

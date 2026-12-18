@@ -1,5 +1,5 @@
 // =============================================================
-// icons.js —— 用画布画的小图标：升级卡片上的图标、滑盆小图
+// icons.js —— 用画布画的小图标：升级卡片上的图标、雪橇小图
 // 原来这些是内联 SVG 和 CSS 画出来的；换成画布版，小游戏里也能用。
 // 角色（猫）的头像不走这里：那是 3D 模型渲染出来的小图，见 game.thumb。
 // =============================================================
@@ -75,7 +75,7 @@ const TRIM = {
 };
 const UPG_ICON = {
   ski: (c) => {
-    // 圆形滑盆（略带透视的俯视）：青色盆体 + 浅色盆底 + 两个脚垫
+    // 雪橇（略带透视的俯视）：青色盆体 + 浅色盆底 + 两个脚垫
     const g = c.createLinearGradient(0, 10, 0, 40);
     g.addColorStop(0, '#b3ecf8');
     g.addColorStop(1, '#2a9fd6');
@@ -134,7 +134,7 @@ export function upgradeIcon(ctx, k, cx, cy, size, tier) {
 }
 
 /**
- * 滑盆小图：略带透视的圆形滑盆，颜色跟着外观走（对应 models.js 的 createBasin）
+ * 雪橇小图：略带透视的雪橇，颜色跟着外观走（对应 models.js 的 createBasin）
  * @param {object} s config.SKI_SKINS 的一项
  */
 export function skiSwatch(ctx, cx, cy, size, s) {

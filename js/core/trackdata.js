@@ -172,7 +172,7 @@ export class TrackData {
         this.cz[i] = this._z;
         this.hd[i] = this._heading;
         this.sfc[i] = SURFACE_CODE[mountain.bandAt(i).surface]; // 路段分界落在段落起点上，生成器过了这里就不会再变
-        // U 形槽：一段弯心弧对应一个槽
+        // U 形槽：一段弯心弧对应一个槽；固定赛道的冰管也是一圈槽（两头一样高，hairpin 记着它属于第几个 U 形弯，冰管的槽没有）
         while (this._trCur < troughs.length && troughs[this._trCur].s1 + TROUGH_BLEND < i) this._trCur++;
         const trough = troughs[this._trCur];
         if (trough && i >= trough.s0 - TROUGH_BLEND) {
@@ -181,7 +181,7 @@ export class TrackData {
           this.trI[i] = trough.inn * blend;
           this.trF[i] = trough.floor;
           this.trS[i] = trough.side;
-          if (i >= trough.s0 && i <= trough.s1) this.arcId[i] = this._trCur + 1; // 弯心弧上：这一行的内侧对着鼻尖
+          if (trough.hairpin != null && i >= trough.s0 && i <= trough.s1) this.arcId[i] = trough.hairpin + 1; // 弯心弧上：这一行的内侧对着鼻尖
         }
         // 中心线每 4 米登记一个点
         if ((i & 3) === 0) {

@@ -211,7 +211,7 @@ export function paintRecharge(ui, c, cw, L, repaint) {
   ], { h: 28, bg: 'rgba(10, 25, 50, .45)', padX: 14, padL: 14 });
   y += 32;
 
-  text(c, '高级角色、滑盆与雪场地图需使用钻石解锁', cw / 2, y, {
+  text(c, '高级角色、雪橇与雪场地图需使用钻石解锁', cw / 2, y, {
     size: 11, outline: false, weight: 700, color: '#d8ecff',
   });
   y += 16;

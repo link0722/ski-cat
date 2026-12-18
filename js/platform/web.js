@@ -52,6 +52,12 @@ export const platform = {
   /** 浏览器的 WebAudio 是标准实现：滤波器、按时间表调度都支持（音效据此决定要不要降级） */
   audio: { schedule: true, filter: true },
 
+  /**
+   * 开发环境：网页在本机（npm run serve 打开的 localhost）才算。线上（GitHub Pages）是正式环境，
+   * 调试面板和调试快捷键都不可用
+   */
+  dev: typeof location === 'undefined' ? false : ['localhost', '127.0.0.1', '[::1]'].includes(location.hostname) || location.protocol === 'file:',
+
   /** 上屏画布（3D 渲染用）。网页上就是 index.html 里的 <canvas id="game"> */
   getScreenCanvas() {
     return document.getElementById('game');

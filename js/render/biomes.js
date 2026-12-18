@@ -180,8 +180,36 @@ export function buildBiomes(view, world) {
     if (band.lake) buildReeds(view, world, a, b);
     if (band.rocks) buildCanyon(view, world, a, b);
     if (band.seracs) buildSeracs(view, world, a, b);
+    if (band.tube) buildTube(view, world, a, b);
     if (band.tunnel) buildTunnelLights(view, world, from, to);
   }
+}
+
+/**
+ * 冰晶管道：两侧槽壁外面各一排发光的冰晶，管子里每隔 RIB_EVERY 米横着一道半透明的冰肋 ——
+ * 远远就能看出前面是一根管子；冰肋的拱顶比镜头高得多，不会挡住视线。
+ */
+const RIB_EVERY = 18;
+function buildTube(view, world, a, b) {
+  const track = view.track;
+  const crystals = [];
+  const ribs = [];
+  for (let s = a + 1.6; s < b; s += 4.4) {
+    const half = track.widthAt(s) * 0.5;
+    for (const side of [-1, 1]) {
+      if (hash(s * 3.3 + side) < 0.22 || track.bankAt(s, side * half) < 0.5) continue; // 槽壁还没升起来的地方不摆
+      crystals.push({
+        s: s + hash(s * 5.1 + side) * 2, d: side * (half + 0.7 + hash(s * 9.7 + side) * 1.2), tilt: side * 0.3,
+        scale: (0.45 + hash(s * 7.9 + side) * 0.6) * Math.min(1, track.bankAt(s, side * half) / 3.8),
+      });
+    }
+  }
+  const first = Math.ceil((a + 10) / RIB_EVERY) * RIB_EVERY;
+  for (let s = first; s < b - 6; s += RIB_EVERY) {
+    if (track.bankAt(s, track.widthAt(s) * 0.5) > 3.4) ribs.push({ s, d: 0, spin: track.headingAt(s), scale: 1 }); // 只在槽壁快升到顶的地方立
+  }
+  placeAll(view, world, world.assets.crystal, crystals);
+  placeAll(view, world, world.assets.rib, ribs);
 }
 
 /** 草坡：雪里探出来的草丛。雪道中间只有小株，两侧雪堤上长得更密更高。frosty = 冻雨草坡 */

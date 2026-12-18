@@ -287,7 +287,7 @@ const GLOVES = 0x6d4c41;
 const ROPE = 0xc8a26a;
 const DEFAULT_OUTFIT = { jacket: 0xff8a65, pants: 0x456580, trim: 0xf5e8dc };
 
-/** 滑盆的几个尺寸（所有角色共用）；game.js 摆提绳时要用到拖环的位置 */
+/** 雪橇的几个尺寸（所有角色共用）；game.js 摆提绳时要用到拖环的位置 */
 export const SLED = {
   deckY: 0.25, // 盆内底面高度
   padY: 0.28, // 脚垫高度（靴底踩在这里）
@@ -302,10 +302,10 @@ const BASIN_TRIM = {
 };
 
 /**
- * 创建圆形滑盆：扁圆的盆体（盆底圆滑、盆沿外翻）+ 盆沿收边 + 盆内底板 + 脚垫 + 前端拖环，
- * 再按滑盆等级挂上已解锁的部件。角色站在盆里滑行；商店里买的“滑盆外观”决定盆体图案与配色。
- *   gear 为已解锁部件 id 的集合（config.SLED_GEAR），省略表示只有原型滑盆。
- * @param {object} skin 滑盆外观（config.SKI_SKINS 的一项）
+ * 创建雪橇：扁圆的盆体（盆底圆滑、盆沿外翻）+ 盆沿收边 + 盆内底板 + 脚垫 + 前端拖环，
+ * 再按雪橇等级挂上已解锁的部件。角色站在盆里滑行；商店里买的“雪橇外观”决定橇身图案与配色。
+ *   gear 为已解锁部件 id 的集合（config.SLED_GEAR），省略表示只有原型雪橇。
+ * @param {object} skin 雪橇外观（config.SKI_SKINS 的一项）
  * @param {Set<string>|null} gear 已解锁的部件
  * @returns {{group:THREE.Group, gear:object}} 盆体节点（盆底贴地，y=0；前方是 -z）与部件引用
  */
@@ -980,23 +980,23 @@ const SPECIES = {
 };
 
 /**
- * 创建滑雪角色：穿着滑雪服、围着围巾，站在一只圆形滑盆里，右手牵着拖环上的提绳
+ * 创建滑雪角色：穿着滑雪服、围着围巾，站在雪橇上，右手牵着拖环上的提绳
  * 根据 skin.species 选择物种（缺省为暹罗猫）。角色的“前方”是局部 -z 方向，盆底贴地（y=0）。
  * 节点结构：root ├─ lean（靴子、裤腿、夹克、手臂、头、尾巴、围巾、火箭）
- *                ├─ sled（滑盆，不随 lean 侧倾，避免转弯时盆沿插进雪里）
- *                ├─ rope（提绳：一头在滑盆上、一头在右手上，所以直接挂在 root 下）
+ *                ├─ sled（雪橇，不随 lean 侧倾，避免转弯时盆沿插进雪里）
+ *                ├─ rope（提绳：一头在雪橇上、一头在右手上，所以直接挂在 root 下）
  *                ├─ shield、magnetRing
  * 所有物种共用一副身材（见 BASE_SHAPE），各自保留头、耳朵、脸、尾巴和配饰。
  * @param {object} skin 角色外观（config.CAT_SKINS 的一项）
- * @param {object} skiSkin 滑盆外观（config.SKI_SKINS 的一项，决定盆体的图案）
- * @param {Iterable<string>|null} gear 已解锁的滑盆部件 id（config.sledGear(...).ids）；省略时只有原型滑盆
+ * @param {object} skiSkin 雪橇外观（config.SKI_SKINS 的一项，决定盆体的图案）
+ * @param {Iterable<string>|null} gear 已解锁的雪橇部件 id（config.sledGear(...).ids）；省略时只有原型雪橇
  * @returns {{root:THREE.Group, lean:THREE.Group, parts:object}}
  */
 export function createCat(skin, skiSkin, gear = null) {
   const spec = SPECIES[skin.species] || SPECIES.siamese;
   const root = new THREE.Group(); // 根节点：位置 + 朝向
   const lean = new THREE.Group(); // 倾斜节点：转弯时侧身、踉跄时摇晃
-  const sled = new THREE.Group(); // 滑盆节点：与 lean 平级，始终贴地
+  const sled = new THREE.Group(); // 雪橇节点：与 lean 平级，始终贴地
   root.add(lean, sled);
 
   // —— 构建上下文：体型、配色、几何体缓存 ——
@@ -1012,7 +1012,7 @@ export function createCat(skin, skiSkin, gear = null) {
   const g = sh.build; // 体型粗细
   const ctx = { skin, sh, C, G, S };
 
-  // —— 滑盆（含部件） ——
+  // —— 雪橇（含部件） ——
   const basin = createBasin(skiSkin, gear ? new Set(gear) : null);
   sled.add(basin.group);
 
