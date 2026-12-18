@@ -166,8 +166,9 @@ function checkRewards() {
     assert.ok(m.at > last && m.coins > 0);
     last = m.at;
   }
-  // 第一个里程碑要够得着：0 级第一局就能领到（尝到甜头）；第二个刚好在 0 级够不着的地方（有奔头）
-  assert.ok(MILESTONES[0].at < TARGET_START - 150 && MILESTONES[1].at > TARGET_START && MILESTONES[1].at - TARGET_START < 300, '里程碑的前两档要一头在 0 级的脚下、一头在 0 级够不着的前方');
+  // 第一个里程碑要够得着：0 级第一局就能领到（尝到甜头，150 米在固定赛道第一座雪谷的上坡上）；
+  // 第二个刚好在 0 级够不着的地方（第一道坡顶后面，升几级才翻得过去）
+  assert.ok(MILESTONES[0].at < TARGET_START - 40 && MILESTONES[1].at > TARGET_START && MILESTONES[1].at - TARGET_START < 150, '里程碑的前两档要一头在 0 级的脚下、一头在 0 级够不着的前方');
 }
 
 /**

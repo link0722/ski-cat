@@ -88,7 +88,7 @@ export function createRun(track, stats, gear = {}, trails = null) {
     _gateCur: 0,
     _boostCur: 0,
     _zoneCur: 0,
-    _zoneRes: { ice: false, deep: false, wind: 0 },
+    _zoneRes: { kind: '', wind: 0 },
     _prev: { s: 0, d: 0, h: 0 },
   };
   refreshWindow(run);
@@ -168,11 +168,10 @@ function addCombo(run, pts, ev) {
   }
 }
 
-/** 查询某位置所在的区域效果（复用 run._zoneRes，零分配 + 滑动游标） */
+/** 查询某位置所在的区域效果（复用 run._zoneRes，零分配 + 滑动游标）：kind = 路面上盖着的另一种路面（ice / deep / packed / powder） */
 function zonesAt(run, s, d) {
   const res = run._zoneRes;
-  res.ice = false;
-  res.deep = false;
+  res.kind = '';
   res.wind = 0;
   const list = run._zones;
   const len = list.length;
@@ -183,9 +182,8 @@ function zonesAt(run, s, d) {
     const z = list[i];
     if (z.s0 > s) break;
     if (s <= z.s1 && d >= z.d0 && d <= z.d1) {
-      if (z.type === 'ice') res.ice = true;
-      else if (z.type === 'deep') res.deep = true;
-      else if (z.type === 'wind') res.wind += z.strength;
+      if (z.type === 'wind') res.wind += z.strength;
+      else res.kind = z.type;
     }
   }
   return res;
@@ -302,12 +300,11 @@ export function stepRun(run, input, dt, ev) {
     }
   }
 
-  // ---------- 区域与地面：路段给的路面 → 路面上的冰面 / 深雪带 → 冻住的滑痕 ----------
+  // ---------- 区域与地面：路段给的路面 → 路面上的冰面 / 深雪 / 压实雪道 / 粉雪带 → 冻住的滑痕 ----------
   const grounded = !run.airborne; // 这一步开始时是否贴地（起跳 / 落地在后面才结算）
   const zn = zonesAt(run, run.s, run.d);
   let kind = tr.surfaceAt(run.s);
-  if (zn.ice) kind = 'ice';
-  else if (zn.deep) kind = 'deep';
+  if (zn.kind) kind = zn.kind;
   // 雪面和草地上压到冻住的滑痕就按“冻住的滑痕”算（冰面、冻雨草坡本来就滑，深雪盖不住冰）
   run.frozen = grounded && (kind === 'snow' || kind === 'grass') && !!run.trails && run.trails.frozen(run.s, run.d);
   if (run.frozen) kind = 'trail';
@@ -441,13 +438,13 @@ export function stepRun(run, input, dt, ev) {
     }
   }
 
-  // ---------- 里程牌：每 100 米报一次，里程碑拱门另行结算奖励 ----------
+  // ---------- 里程牌：每 100 米报一次，里程碑拱门另行结算奖励；固定赛道坡顶的地标拱门报第几道坡 ----------
   const markers = run.markers;
   for (let i = 0; i < markers.length; i++) {
     const mk = markers[i];
     if (!mk.hit && prevS < mk.s && run.s >= mk.s) {
       mk.hit = true;
-      ev.push({ type: 'marker', at: mk.at ?? mk.s, big: mk.big, biome: mk.biome });
+      ev.push({ type: 'marker', at: mk.at ?? mk.s, big: mk.big, biome: mk.biome, name: mk.name, crest: mk.crest });
     }
   }
 

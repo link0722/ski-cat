@@ -5,6 +5,7 @@ import { PHYS, MILESTONES, SLED_GEAR, sledGear, getStats, SURFACES } from '../js
 import {
   createMountain, resetMountain, climbHeightAt, climbSlopeAt, gateAt, placePeaks, ROUTE_LOOKAHEAD, CHUNK_LEN, BIOMES, PROFILE, CLIMB_STEEP,
   HAIRPIN_TURN, HAIRPIN_CLIMB, HAIRPIN_TALL_MAX, HAIRPIN_CREST, HAIRPIN_UP, HAIRPIN_SHELF, HAIRPIN_DIVE, HAIRPIN_WALL_OUT,
+  INTRO_START, INTRO_END, INTRO_VALLEYS, laneAt, hairpinGateAt,
 } from '../js/core/levels.js';
 import { createRun, launch, stepRun, useMagnet } from '../js/core/physics.js';
 import { buildTrackData, NOSE_R } from '../js/core/trackdata.js';
@@ -99,28 +100,121 @@ function checkTrack() {
     }
     once.toWorld(s, -3, 0.4, out);
     assert.ok(Number.isFinite(out.x + out.y + out.z), 'toWorld 出现 NaN');
-    assert.ok(once.widthAt(s) >= 26 && once.widthAt(s) <= 38, `雪道宽度超出设计范围：${once.widthAt(s)}`);
+    // 固定赛道里冰管最窄 27 米、冰湖最宽 52 米；往后生成的路段仍是 26~38 米
+    const width = once.widthAt(s);
+    assert.ok(s <= INTRO_END ? width >= 26.5 && width <= 52.5 : width >= 26 && width <= 38, `雪道宽度超出设计范围：${s.toFixed(1)} 米处 ${width}`);
   }
   // 整座山一路向下：坡度逐渐变缓，但每一段都仍然是净下坡
   assert.ok(once.heightAt(3000) < once.heightAt(0) - 100 && once.heightAt(1000) < once.heightAt(300) - 15, '整座山应当一路向下');
   // 不要求每一段都净下坡（放大后的收尾反坡可能比一段的落差还高），只要求整片一路往下（逐窗口的核对在 check-levels.mjs）
   assert.ok(once.heightAt(0) - once.heightAt(3000) >= 100, "前 3 公里应当下降 100 米以上");
   let last = 0;
-  let normals = 0; // 到这里为止有几道普通的收尾反坡（倍数表按这个序号取）
+  let normals = 0; // 到这里为止有几道普通的收尾反坡（倍数表按这个序号取；固定赛道五道坡顶的坡自成一体，不占号）
   mountain.climbs.forEach((c) => {
+    if (c.intro) return;
     assert.ok(c.s >= last, '反坡必须按里程递增');
     assert.ok(c.top > c.s, '反坡要有长度');
-    // 倍数表只数普通的收尾反坡；U 形弯前面的大上坡不占号，始终是普通反坡的 1.3 倍
-    const big = mountain.hairpins.some((h) => Math.abs(c.top + HAIRPIN_CREST - h.s0) <= 1);
-    const scaled = big ? climbHeightAt(c.s) * HAIRPIN_CLIMB : climbHeightAt(c.s) * gateAt(normals++);
-    // 坡长都不随倍数表变：大上坡按 HAIRPIN_UP 算；普通反坡按不放大时算，倍数只加陡，最陡到 CLIMB_STEEP，所以高度有上限
-    const want = big ? Math.min(HAIRPIN_TALL_MAX, scaled) : Math.min(scaled, Math.max(6, Math.round(climbHeightAt(c.s) / climbSlopeAt(c.s))) * CLIMB_STEEP);
+    // 倍数表只数普通的收尾反坡；U 形弯前面的大上坡不占号，始终是普通反坡的 1.3 倍再乘它自己的倍数
+    let u = 0;
+    const big = mountain.hairpins.some((h, i) => {
+      if (Math.abs(c.top + HAIRPIN_CREST - h.s0) > 1) return false;
+      u = i;
+      return true;
+    });
+    const scaled = big ? climbHeightAt(c.s) * HAIRPIN_CLIMB * hairpinGateAt(u) : climbHeightAt(c.s) * gateAt(normals++);
+    // 坡长不随倍数表变：大上坡按 HAIRPIN_UP 算；普通反坡按不放大时算，倍数只加陡，最陡到 CLIMB_STEEP，所以高度有上限
+    // （生成时坡高还带 ±3% 的随机起伏，所以坡长也差这几米）
+    const want = big ? Math.min(HAIRPIN_TALL_MAX, scaled) : Math.min(scaled, Math.max(6, Math.round(climbHeightAt(c.s) / climbSlopeAt(c.s)) * 1.03) * CLIMB_STEEP);
     const run = big ? Math.max(12, Math.round(want / HAIRPIN_UP)) : Math.max(6, Math.round(climbHeightAt(c.s) / climbSlopeAt(c.s)));
-    assert.ok(c.h > 0 && Math.abs(c.top - c.s - run) <= 1, `坡脚 ${c.s} 米处的反坡坡长应是 ${run} 米左右（不随倍数变），实际 ${c.top - c.s}`);
+    assert.ok(c.h > 0 && Math.abs(c.top - c.s - run) <= 1 + Math.round(run * 0.03), `坡脚 ${c.s} 米处的反坡坡长应是 ${run} 米左右（不随倍数变，±3%），实际 ${c.top - c.s}`);
     assert.ok(Math.abs(c.h - want) <= want * 0.031 + 1e-9, `坡脚 ${c.s} 米处反坡高 ${c.h.toFixed(1)} 米，应为高度表 × 倍数表 = ${want.toFixed(1)} 米（±3%）`);
     last = c.s;
   });
   console.log(`赛道采样：分步扩展 = 一次生成（${n} 个采样点），高度 ${once.heightAt(0).toFixed(0)} → ${once.heightAt(3000).toFixed(0)} 米，${mountain.sections.length} 段 / ${mountain.climbs.length} 道反坡。`);
+}
+
+// -------------------------------------------------------------
+// 固定赛道：五座 U 型雪谷
+// -------------------------------------------------------------
+function checkIntro() {
+  const mountain = createMountain('snow');
+  const track = buildTrackData(mountain);
+  track.grow(INTRO_END + 400);
+  const at = (mile) => INTRO_START + mile; // 里程（从弹弓起算）→ 赛道坐标
+  const up = (s) => track.heightAt(s); // 赛道上的高度：和发射台比，向上为正
+  /** 圆角范围 [s − r, s + r] 里有没有坡度为 0 的点（谷底的最低点 / 坡顶的最高点就落在里面） */
+  const flatSomewhere = (s, r) => {
+    for (let k = -r; k <= r; k++) if (Math.abs(track.slopeAt(s + k)) < 0.012) return true;
+    return false;
+  };
+  // 发射台是平的；过了边沿才俯冲
+  for (let s = 0; s <= 14; s++) assert.ok(Math.abs(track.slopeAt(s)) < 0.002, `发射台应该是平的：s=${s} 坡度 ${track.slopeAt(s)}`);
+  let top = 0;
+  let steepest = 0;
+  let jump = 0;
+  INTRO_VALLEYS.forEach((v, k) => {
+    const bottom = top - v.drop;
+    const valley = at(v.valley);
+    const crest = at(v.crest);
+    const [rv, rc] = v.round;
+    // 谷底、上坡起点、坡顶的高度都落在设计值上：生成器里的积分和 TrackData 的积分必须是同一套
+    near(up(valley), bottom, 0.08, `${v.name} 谷底（${v.valley} 米）的高度`);
+    if (v.foot != null) near(up(at(v.foot)), bottom, 0.08, `${v.name} 谷底终点（${v.foot} 米）的高度`);
+    near(up(crest), bottom + v.rise, 0.08, `${v.name} 坡顶（${v.crest} 米）的高度`);
+    // 谷底是一段圆滑的弧：附近找得到坡度为 0 的最低点，两旁都比它高
+    assert.ok(flatSomewhere(valley, rv), `${v.name} 谷底应该圆滑：圆角范围内要有坡度为 0 的点`);
+    assert.ok(up(valley) < up(valley - rv - 8), `${v.name} 谷底前应该是下坡`);
+    assert.ok(up(valley) <= up((v.foot ?? v.valley) + rv + 4) + 1e-6, `${v.name} 谷底之后不应该更低`);
+    // 坡顶：圆角范围内有坡度为 0 的最高点；坡顶前是上坡、坡顶后是下坡
+    assert.ok(flatSomewhere(crest, rc), `${v.name} 坡顶应该圆滑：圆角范围内要有坡度为 0 的点`);
+    assert.ok(up(crest) > up(crest - rv - rc) && up(crest) > up(crest + rc + 2), `${v.name} 坡顶应该是附近的最高点`);
+    assert.ok(track.slopeAt(crest - rc - 3) < -0.02, `${v.name} 坡顶前应该是上坡`);
+    assert.ok(track.slopeAt(crest + rc + 3) > 0.05, `${v.name} 坡顶后应该是下坡`);
+    // 上坡一路只升不降（压实雪道、粉雪只是路面，不改变地形）
+    for (let s = at(v.foot ?? v.valley) + rv; s <= crest - rc; s += 4) {
+      assert.ok(up(s + 4) > up(s), `${v.name} 的上坡不应该往回走：s=${s}`);
+    }
+    assert.ok(v.rise >= 5, `${v.name} 至少要爬 5 米，才算一道坡`);
+    top = bottom + v.rise;
+  });
+  // 坡度处处连续：相邻两米的坡度差不超过 0.035，最陡不超过 0.5（冰湖入口的冰槽最陡）
+  for (let s = 1; s < INTRO_END; s++) {
+    const step = Math.abs(track.slopeAt(s) - track.slopeAt(s - 1));
+    jump = Math.max(jump, step);
+    steepest = Math.max(steepest, Math.abs(track.slopeAt(s)));
+    assert.ok(step <= 0.035, `s=${s} 的坡度突变了 ${step.toFixed(3)}：谷底 / 坡顶应该是圆滑的弧`);
+    assert.ok(Math.abs(track.slopeAt(s)) < 0.5, `s=${s} 太陡了：${track.slopeAt(s).toFixed(3)}`);
+  }
+  // 路面：每一道坡的上坡都是普通雪地（停在哪里只看雪橇自己的摩擦），冰管、冰瀑、云门雪道和湖面是冰
+  for (const v of INTRO_VALLEYS) {
+    for (let s = at(v.foot ?? v.valley); s <= at(v.crest); s += 3) assert.equal(track.surfaceAt(s), 'snow', `${v.name} 的上坡（${s} 米）应该是雪`);
+  }
+  for (const m of [260, 300, 340, 800, 880, 1100, 1150, 510, 540, 600, 640, 670]) assert.equal(track.surfaceAt(at(m)), m > 500 && m < 700 ? 'lake' : 'ice', `${m} 米应该是低摩擦的冰`);
+  // 冰管：正中是平的，两壁升到 3.8 米，两头各 14 米渐变回地面
+  const trough = mountain.troughs.find((t) => t.hairpin == null);
+  assert.ok(trough && trough.s1 - trough.s0 > 80, '冰管应该是一圈 80 米以上的 U 形槽');
+  const mid = (trough.s0 + trough.s1) / 2;
+  near(track.bankAt(mid, 0), 0, 1e-6, '冰管正中应该是平的');
+  assert.ok(track.bankAt(mid, track.widthAt(mid) * 0.5) > 3.7 && track.bankAt(mid, -track.widthAt(mid) * 0.5) > 3.7, '冰管两壁应该一样高');
+  assert.ok(track.bankAt(trough.s0 - 20, 12) === 0 && track.bankAt(trough.s1 + 20, 12) === 0, '冰管两头应该接回地面');
+  assert.ok(track.widthAt(mid) < 28, '冰管应该收窄到 27 米左右');
+  // 冰湖：湖面 52 米宽，一过湖面就收回到雪道的宽度
+  for (const m of [600, 640, 670]) assert.ok(Math.abs(track.widthAt(at(m)) - 52) < 0.6, `${m} 米应该是 52 米宽的湖面`);
+  assert.ok(track.widthAt(at(760)) < 36 && track.widthAt(at(430)) < 32, '冰湖两头应该收回普通雪道的宽度');
+  // 路线选择：每一条压实雪道 / 粉雪带都整条落在雪道里，长度不超过 100 米
+  for (const z of mountain.zones) {
+    if (z.s0 >= INTRO_END) break;
+    assert.ok(['packed', 'powder'].includes(z.type), `固定赛道里只应该有压实雪道和粉雪带：${z.type}`);
+    const half = track.widthAt((z.s0 + z.s1) / 2) * 0.5;
+    assert.ok(z.d0 >= -half + 1 && z.d1 <= half - 1 && z.d1 > z.d0, `区域带越出了雪道：${z.type}@${z.s0}`);
+    assert.ok(z.s1 - z.s0 <= 100, '区域带不能超过 100 米');
+  }
+  // 固定赛道里没有加速带、旗门和障碍：停在哪里只看地形、重力和摩擦
+  for (const list of [mountain.boosts, mountain.obstacles, mountain.gates, mountain.ramps, mountain.springs]) assert.ok(!list.some((x) => x.s < INTRO_END), '固定赛道里不应该有加速带、旗门、障碍或跳台');
+  // 引导线带着机器人贴上每一条压实雪道（贴上去才滑得远），同时绕开每一条粉雪
+  for (const z of mountain.zones.filter((x) => x.type === 'packed')) assert.ok(z.d0 <= laneAt(mountain, (z.s0 + z.s1) / 2) && laneAt(mountain, (z.s0 + z.s1) / 2) <= z.d1, `引导线应该经过 ${z.s0} 米的压实雪道`);
+  for (const z of mountain.zones.filter((x) => x.type === 'powder')) assert.ok(laneAt(mountain, (z.s0 + z.s1) / 2) < z.d0 - 1 || laneAt(mountain, (z.s0 + z.s1) / 2) > z.d1 + 1, `引导线应该绕开 ${z.s0} 米的粉雪带`);
+  console.log(`固定赛道：发射台 + ${INTRO_VALLEYS.length} 座 U 型雪谷（${INTRO_VALLEYS[0].name} … ${INTRO_VALLEYS.at(-1).name}），最陡 ${steepest.toFixed(3)}、相邻两米坡度差最大 ${jump.toFixed(4)}；冰管 ${trough.s1 - trough.s0} 米长的槽、冰湖 52 米宽；${mountain.zones.filter((z) => z.s0 < INTRO_END).length} 条路线选择带。`);
 }
 
 // -------------------------------------------------------------
@@ -129,21 +223,24 @@ function checkTrack() {
 function checkMountain() {
   const mountain = createMountain('snow');
   const track = buildTrackData(mountain);
-  track.grow(9600);
+  track.grow(INTRO_END + 9600); // 固定赛道之后再看 9.6 公里（和原来整座山的检查长度一样）
 
-  // 路段：按表一段一段往下走，走完一圈跳过第一段循环；分界永远落在段落的起点上
-  const ids = mountain.bands.map((b) => b.id);
-  assert.deepEqual(ids.slice(0, BIOMES.length), BIOMES.map((b) => b.id), '第一圈应该按表走完所有路段');
+  // 路段：固定赛道之后从第一种“新雪坡”起按表走完一圈（头两个 U 形弯都落在雪地上），再从第二种路段循环；分界永远落在段落的起点上
+  const ids = mountain.bands.filter((b) => b.from >= INTRO_END).map((b) => b.id);
+  assert.deepEqual(ids.slice(0, BIOMES.length), BIOMES.map((b) => b.id), '固定赛道之后应该按表走完所有路段');
   assert.equal(ids[BIOMES.length], BIOMES[1].id, '走完一圈后从第二种路段继续循环');
-  for (const b of mountain.bands.slice(1)) assert.ok(mountain.sections.some((x) => x.s0 === b.from), `路段 ${b.id} 的分界 ${b.from} 不在段落起点上`);
-  for (let s = 0; s < 9000; s += 7) assert.equal(track.surfaceAt(s), mountain.bandAt(s).surface, `s=${s} 的路面和所在路段不符`);
+  for (const b of mountain.bands.filter((x) => x.from >= INTRO_END)) assert.ok(mountain.sections.some((x) => x.s0 === b.from), `路段 ${b.id} 的分界 ${b.from} 不在段落起点上`);
+  for (let s = 0; s < INTRO_END + 9000; s += 7) assert.equal(track.surfaceAt(s), mountain.bandAt(s).surface, `s=${s} 的路面和所在路段不符`);
   // 隧道里放不下 U 形弯和林间穿行
   for (const section of mountain.sections) {
     if (!mountain.bands[section.band].tunnel) continue;
     assert.ok(!['hairpin', 'forest'].includes(section.type), `隧道里出现了 ${section.type}`);
   }
   const kinds = new Set(mountain.bands.map((b) => b.surface));
-  for (const id of Object.keys(SURFACES)) if (id !== 'deep' && id !== 'trail') assert.ok(kinds.has(id), `没有哪种路段的路面是 ${SURFACES[id].name}`);
+  for (const id of Object.keys(SURFACES)) {
+    // deep / packed / powder 是路面上另铺的带，不是整段的路面；trail 是雪橇自己压出来的
+    if (!['deep', 'trail', 'packed', 'powder'].includes(id)) assert.ok(kinds.has(id), `没有哪种路段的路面是 ${SURFACES[id].name}`);
+  }
 
   // U 形弯：150° 回头、弯心收窄、U 形槽（外壁高、内壁矮）、前面一道大上坡、出弯先平底再陡坡、鼻尖
   let hairpins = 0;
@@ -161,8 +258,8 @@ function checkMountain() {
     // 大上坡：坡顶紧挨着弯心弧的起点
     const climb = mountain.climbs.find((c) => Math.abs(c.top + HAIRPIN_CREST - h.s0) <= 1);
     assert.ok(climb, `U 形弯 ${h.s0} 前面应有一道大上坡`);
-    // 同里程的普通收尾反坡有多高：大上坡是它的 1.3 倍
-    near(climb.h, Math.min(HAIRPIN_TALL_MAX, climbHeightAt(climb.s) * HAIRPIN_CLIMB), 0.4, '大上坡的高度');
+    // 同里程的普通收尾反坡有多高：大上坡是它的 1.3 倍，再乘这个 U 形弯自己的倍数
+    near(climb.h, Math.min(HAIRPIN_TALL_MAX, climbHeightAt(climb.s) * HAIRPIN_CLIMB * hairpinGateAt(mountain.hairpins.indexOf(h))), 0.4, '大上坡的高度');
 
     // 采样时坡顶两头各抹掉一个圆角，实际爬升比名义高度少一米左右
     const rise = track.heightAt(climb.top) - track.heightAt(climb.s);
@@ -334,11 +431,21 @@ function checkSurfaces() {
     roll(run, { steer: 0 }, { until: (r) => r.s > until });
     return run.v;
   };
-  const speed = { snow: cruise('snow'), ice: cruise('ice'), lake: cruise('lake'), grass: cruise('grass'), rime: cruise('rime'), deep: 0 };
+  const speed = { snow: cruise('snow'), ice: cruise('ice'), lake: cruise('lake'), grass: cruise('grass'), rime: cruise('rime') };
   assert.ok(speed.ice > speed.snow + 1.5, `冰面应比雪面快：${speed.ice.toFixed(1)} vs ${speed.snow.toFixed(1)}`);
   assert.ok(speed.lake > speed.ice + 0.6, '湖面应比普通冰面还滑');
   assert.ok(speed.grass < speed.snow - 1.5, '草地应明显更涩');
   assert.ok(speed.rime > speed.snow + 0.5, '冻雨草坡应比雪面滑');
+  // 固定赛道的路线选择：压实雪道和粉雪都是夹在路中间的一小片。同样以 15 米/秒冲进平地上 30 米长的一片：
+  // 压实雪道比雪面掉速少，粉雪明显掉速（剩六到八成多速度）但冲得过去 —— 是“陷一下”，不是“一进去就停”
+  const through = (surface) => {
+    const run = fixture([[600, 0]], { surface });
+    roll(run, { steer: 0 }, { until: (r) => r.s > 36, v: 15, s: 6 });
+    return run.v;
+  };
+  const kept = { snow: through('snow'), packed: through('packed'), powder: through('powder') };
+  assert.ok(kept.packed > kept.snow + 0.4, `压实雪道应比雪面掉速少：${kept.packed.toFixed(1)} vs ${kept.snow.toFixed(1)}`);
+  assert.ok(kept.powder < kept.snow * 0.82 && kept.powder > kept.snow * 0.6, `粉雪应明显掉速但冲得过去：${kept.powder.toFixed(1)} vs ${kept.snow.toFixed(1)}`);
   // 抓地：冰面上打满方向 0.6 秒，运动方向追不上朝向
   const lag = (surface) => {
     const run = fixture([[600, 0.07]], { surface });
@@ -348,8 +455,9 @@ function checkSurfaces() {
   };
   assert.ok(lag('ice') > lag('snow') * 4, '冰面上的运动方向应明显滞后于朝向');
   assert.ok(lag('grass') < lag('snow') * 0.8, '草地上抓得更牢');
+  assert.ok(lag('powder') > lag('snow') * 1.3, '粉雪里转向应该发木');
   assert.ok(SURFACES.trail.mu === 1 && SURFACES.trail.grip < 0.8, '冻住的滑痕只是更飘，摩擦不变（不然不升级也能滑更远）');
-  console.log(`路面：同样 300 米后的速度 雪 ${speed.snow.toFixed(1)} / 冰 ${speed.ice.toFixed(1)} / 湖 ${speed.lake.toFixed(1)} / 草 ${speed.grass.toFixed(1)} / 冻雨草坡 ${speed.rime.toFixed(1)} 米/秒。`);
+  console.log(`路面：同样 300 米后的速度 雪 ${speed.snow.toFixed(1)} / 冰 ${speed.ice.toFixed(1)} / 湖 ${speed.lake.toFixed(1)} / 草 ${speed.grass.toFixed(1)} / 冻雨草坡 ${speed.rime.toFixed(1)} 米/秒；冲过平地上 30 米长的一片，出来时 雪 ${kept.snow.toFixed(1)} / 压实雪道 ${kept.packed.toFixed(1)} / 粉雪 ${kept.powder.toFixed(1)} 米/秒。`);
 }
 
 // -------------------------------------------------------------
@@ -528,6 +636,7 @@ function checkGear() {
 }
 
 checkTrack();
+checkIntro();
 checkMountain();
 checkSteeringOnly();
 checkPhysics();
@@ -535,4 +644,4 @@ checkSurfaces();
 checkTrail();
 checkPickupsAndPads();
 checkGear();
-console.log('赛道扩展、路段类型、U 形弯、并排接缝、远山落点、纯转向输入、真实物理、路面材质、雪橇滑痕、机关、飞翼滑翔、部件与里程碑检查通过。');
+console.log('固定赛道、赛道扩展、路段类型、U 形弯、并排接缝、远山落点、纯转向输入、真实物理、路面材质、雪橇滑痕、机关、飞翼滑翔、部件与里程碑检查通过。');

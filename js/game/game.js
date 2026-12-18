@@ -8,8 +8,8 @@
 // 这个类不直接画界面：局内界面（hud）由外部传进来，这里只负责告诉它发生了什么。
 // =============================================================
 import * as THREE from '../../vendor/three.module.min.js';
-import { SLING, PHYS, REWARD, MILESTONES, runReward, CAT_SKINS, SKI_SKINS, JOY, getStats, getMapSkin, deg, sledGear, slingTier } from '../core/config.js';
-import { createMountain, resetMountain } from '../core/levels.js';
+import { SLING, PHYS, REWARD, MILESTONES, runReward, CAT_SKINS, SKI_SKINS, JOY, getStats, getMapSkin, deg, sledGear, slingTier, SURFACES, UPGRADES } from '../core/config.js';
+import { createMountain, resetMountain, INTRO_VALLEYS } from '../core/levels.js';
 import { SledTrails } from '../core/trail.js';
 import { buildTrackData } from '../core/trackdata.js';
 import { createRun, launch, stepRun, useRocket, useMagnet } from '../core/physics.js';
@@ -96,6 +96,12 @@ export class Game {
     this.acc = 0; // 物理步长累积
     this.input = { steer: 0 }; // 滑行只有一个输入：横向转向 -1~1
     this.keys = { left: false, right: false };
+    this.debug = false; // 调试信息面板（只在开发环境里能打开，见 platform.dev）
+    this.debugLevels = null; // 调试时临时试用的三项等级（只存在于内存里，不写进存档）
+    this.debugClock = 0;
+    this.recordS = 0; // 上一局最远纪录立着的旗子在赛道坐标的哪里（0 = 还没有纪录）
+    this.recordHit = false; // 这一局有没有滑过那面旗
+    this.viewKick = 0; // 发射 / 翻过坡顶时视野的一下子张开
     this.pull = { active: false, x0: 0, y0: 0, power: 0, aimX: 0, lastBeep: 0 };
     // 转向摇杆：按下的位置作为圆环中心，只有左右两个方向
     this.steerTouch = { id: null, cx: 0, cy: 0 };
@@ -329,7 +335,7 @@ export class Game {
 
   /** 重置一局：整座山的金币/障碍恢复原样，猫回到弹弓处（套用当前装备角色与雪橇的被动技能） */
   resetRun() {
-    this.stats = getStats(save.upgrades, save.equipped.cat, save.equipped.ski);
+    this.stats = getStats(this.upgradeLevels(), save.equipped.cat, save.equipped.ski);
     this.trails.rotate(); // 上一局压出的滑痕留在这座山上冻硬，这一局压上去又快又滑
     resetMountain(this.mountain);
     this.run = createRun(this.track, this.stats, { shield: false }, this.trails);
@@ -357,6 +363,10 @@ export class Game {
     this.world.resetVisuals();
     this.world.stream(SLING.startS);
     this.world.setTrails(this.trails);
+    // 上一局停在哪里，路边就立着一面上局纪录旗：这一局滑过它就是新纪录
+    this.recordS = save.best > 0 ? save.best + SLING.startS : 0;
+    this.recordHit = !this.recordS;
+    this.world.setRecord(save.best);
     this.hud.setPower(0);
   }
 
@@ -375,7 +385,7 @@ export class Game {
 
   /** 从主页进入拉弓阶段 */
   startAim() {
-    this.stats = getStats(save.upgrades, save.equipped.cat, save.equipped.ski);
+    this.stats = getStats(this.upgradeLevels(), save.equipped.cat, save.equipped.ski);
     this.run.stats = this.stats;
     this.mode = 'aim';
     this.paused = false;
@@ -420,7 +430,7 @@ export class Game {
     else this.onUp(p); // up / cancel
   }
 
-  /** 绑定键盘输入（电脑端：←/→ 转向，空格发射） */
+  /** 绑定键盘输入（电脑端：←/→ 转向，空格发射）。开发环境里还有调试快捷键，见 toggleDebug */
   bindInput() {
     if (!platform.onKey) return;
     platform.onKey((key, down) => {
@@ -434,7 +444,45 @@ export class Game {
         }
         this.spaceDown = down;
       }
+      if (down && platform.dev && this.debugKey(key)) return;
     });
+  }
+
+  /**
+   * 开发环境的调试快捷键（调试面板打开时才响应改等级的键）
+   *   ` 或 F3 开关调试面板；F5 / F6 弹弓减一级 / 加一级；F7 / F8 雪橇减一级 / 加一级；R 重新出发
+   * @returns {boolean} 这个按键有没有被调试功能用掉
+   */
+  debugKey(key) {
+    if (key === '`' || key === 'F3') {
+      this.debug = !this.debug;
+      if (!this.debug) this.hud.setDebug(null);
+      return true;
+    }
+    if (!this.debug) return false;
+    const lv = this.debugLevels || { ...save.upgrades };
+    /** 临时改一项等级（只在内存里）：正在瞄准的话立刻按新等级重开一局 */
+    const shift = (name, by) => {
+      lv[name] = Math.max(0, Math.min(UPGRADES[name].max, lv[name] + by));
+      this.debugLevels = lv;
+      this.hud.toast(`调试：弹弓 ${lv.sling} 级 / 雪橇 ${lv.ski} 级`, 'good');
+      const aiming = this.mode === 'aim';
+      this.resetRun();
+      if (aiming) this.startAim();
+      return true;
+    };
+    if (key === 'F5' || key === 'F6') return shift('sling', key === 'F6' ? 1 : -1);
+    if (key === 'F7' || key === 'F8') return shift('ski', key === 'F8' ? 1 : -1);
+    if (key === 'r' || key === 'R') {
+      this.restart();
+      return true;
+    }
+    return false;
+  }
+
+  /** 这一局用的三项等级：调试时可以用临时等级试跑，不写进存档 */
+  upgradeLevels() {
+    return this.debugLevels || save.upgrades;
   }
 
   /**
@@ -545,6 +593,7 @@ export class Game {
       this.hud.toast('完美弹射！+12% 初速', 'gold');
       this.shake = 0.25;
     }
+    this.viewKick = 0.55; // 弹出去的一瞬间视野稍微张开，体现弹射的力度
     this.refreshItems();
     sfx.launch(this.run.perfectLaunch);
     // 发射时扬起一阵雪
@@ -624,6 +673,12 @@ export class Game {
     this.updateRope();
     this.updateSling();
     this.updateCamera(dt);
+    // 调试面板 8 次 / 秒刷新一次就够（只在开发环境打开它才有内容）
+    this.debugClock += dt;
+    if (this.debug && !this.paused && this.debugClock > 0.12) {
+      this.debugClock = 0;
+      this.showDebug();
+    }
     this.sky.update(this.camera, this.time, this.paused ? 0 : dt);
     this.world.sync(this.run, this.time, this.paused ? 0 : dt);
     this.ambience(this.paused ? 0 : dt);
@@ -647,11 +702,16 @@ export class Game {
     }
     for (let i = 0; i < ev.length; i++) this.handleEvent(ev[i]);
     const r = this.run;
+    // 滑过了上一局的纪录旗（旗子只是路边的装饰，不参与碰撞）
+    if (!this.recordHit && r.s >= this.recordS) {
+      this.recordHit = true;
+      this.handleEvent({ type: 'record' });
+    }
     if (this.mode === 'slide') {
       this.hud.update(r, SLING.startS);
       this.refreshItems();
       this.trail.setFever(r.feverT > 0);
-      updateSlide(r.ended ? 0 : r.v, r.surface === 'lake' ? 'ice' : r.surface, r.slip, r.airborne, 0);
+      updateSlide(r.ended ? 0 : r.v, r.surface === 'lake' ? 'ice' : r.surface === 'powder' ? 'deep' : r.surface, r.slip, r.airborne, 0);
     }
     // 结束后稍等片刻再弹出结算，让玩家看清结果
     if (this.mode === 'over') {
@@ -748,6 +808,13 @@ export class Game {
       case 'marker':
         this.onMarker(e);
         break;
+      case 'record':
+        sfx.win(true);
+        this.hud.toast(`🏆 超过上局纪录 ${save.best} 米！`, 'gold');
+        this.shake = Math.max(this.shake, 0.2);
+        this.viewKick = 1;
+        this.particles.emit(catPos, { n: 40, speed: 8, up: 7, size: 0.34, life: 1.4, grav: 0.5, spread: 3 });
+        break;
       case 'fence':
         if (Math.random() < 0.3) this.particles.emit(this.track.toWorld(r.s, r.d, 0.2, this.tmp2), { n: 2, speed: 2, up: 2, size: 0.3, life: 0.5 });
         break;
@@ -768,6 +835,15 @@ export class Game {
    */
   onMarker(e) {
     if (!e.big) return;
+    if (e.name) {
+      // 固定赛道的坡顶地标：翻过了第几道坡，前面是什么
+      sfx.star();
+      this.viewKick = 1; // 视野张开一下：翻过山脊，前面的新赛道一下子铺开
+      this.hud.toast(`${e.name}：翻过第 ${e.crest} 道坡顶！`, 'gold');
+      const catPos = this.track.toWorld(this.run.s, this.run.d, this.run.h + 2, this.tmp);
+      for (const c of [0x5ff199, 0x69f0ae, 0xb9f6ca]) this.particles.emit(catPos, { n: 8, color: c, speed: 6, up: 6, size: 0.3, life: 1.3, grav: 0.5, spread: 3 });
+      return;
+    }
     if (e.biome != null) {
       // 路段开头的拱门：报一下进了哪一段、路面什么脾气
       const band = this.mountain.bands.find((b) => b.index === e.biome);
@@ -799,6 +875,9 @@ export class Game {
   settle() {
     const r = this.run;
     const dist = Math.max(0, Math.round(r.maxS - SLING.startS));
+    // 停在固定赛道的哪一道坡顶前（结算时告诉玩家升到几级能翻过去）
+    const wall = INTRO_VALLEYS.find((v) => r.maxS < SLING.startS + v.crest + 12);
+    const crest = wall ? { name: wall.name, tier: wall.tier, tip: wall.tip } : null;
     const oldBest = save.best;
     const record = recordRun(dist, r.topSpeed, r.longestAir);
     const coins = runReward({
@@ -829,7 +908,45 @@ export class Game {
       topSpeed: r.topSpeed,
       coins,
       milestones: this.milestones,
+      crest, // 停在固定赛道的哪一道坡顶前（不在固定赛道里停下来时是 null）
     };
+  }
+
+  /**
+   * 开发环境的调试面板（由 frame 每 0.12 秒调一次；调试面板关着的时候不算）：
+   * 里程、所在的段、相对高度、路面、坡度、速度、这一步受到的各个加速度、下一道坡顶还有多远，底下是赛道的纵向剖面
+   */
+  showDebug() {
+    const r = this.run;
+    const tr = this.track;
+    const s = Math.max(0, r.s);
+    const slope = tr.surfaceSlopeAt(s, r.d);
+    const st = r.stats;
+    const surface = SURFACES[r.surface] || SURFACES.snow;
+    // 和 stepRun 同一套公式里的几项（米/秒²）：重力沿坡的分量、雪面摩擦、空气阻力
+    const scale = r.airborne ? 1 : 1 / Math.hypot(1, slope);
+    const mu = st.mu * surface.mu + (r.surface === 'deep' ? PHYS.deepSnowMu * (st.deepScale ?? 1) : 0);
+    const upg = this.upgradeLevels();
+    const next = this.mountain.climbs.find((c) => c.s > s - 2);
+    const signed = (value, digits = 1) => (value >= 0 ? '+' : '') + value.toFixed(digits);
+    const lines = [
+      `里程 ${Math.round(s - SLING.startS)} 米   ${this.mountain.bandAt(s).name}${r.airborne ? '（腾空）' : ''}`,
+      `相对发射台 ${signed(tr.heightAt(SLING.startS) - tr.heightAt(s))} 米   纵向坡度 ${(Math.atan(slope) * 180) / Math.PI >= 0 ? '下坡' : '上坡'} ${Math.abs((Math.atan(slope) * 180) / Math.PI).toFixed(1)}°`,
+      `速度 ${r.v.toFixed(1)} 米/秒（${Math.round(r.v * 3.6)} 千米/时）   横向 ${(r.v * Math.sin(r.m)).toFixed(1)}`,
+      `路面 ${surface.name}   摩擦系数 ${mu.toFixed(3)}（雪橇 ${st.mu.toFixed(3)} × 路面 ${surface.mu.toFixed(2)}${r.feverT > 0 ? '，心流极速零摩擦' : ''}）`,
+      `重力沿坡 ${signed(PHYS.G * slope * scale)}   摩擦 ${signed(-PHYS.G * mu * scale)}   风阻 ${signed(-st.dragK * r.v * r.v)} 米/秒²`,
+      `这一步的加速度 ${signed(r.acc)} 米/秒²${r.airborne ? '（腾空时只有风阻）' : ''}`,
+      `弹弓 ${upg.sling} 级（满力初速 ${st.launchMax.toFixed(1)}）  雪橇 ${upg.ski} 级  操控 ${upg.handling} 级`,
+      next ? `下一道坡${next.name ? `顶「${next.name}」` : `（${next.s} 米处）`}还有 ${Math.max(0, Math.round(next.s - s))} 米${next.tier ? `，三项同级约 ${next.tier} 级翻过` : ''}` : '这一片没有登记坡顶',
+      `已加载分块 ${this.world.views.size} 块 / 路线已生成到 ${this.mountain.s} 米   纪录 ${save.best} 米`,
+      'F5/F6 弹弓 − / +   F7/F8 雪橇 − / +   R 重新发射   ` 或 F3 关闭',
+    ];
+    // 赛道的纵向剖面：玩家身后 400 多米到前方 600 多米
+    const from = Math.max(0, s - 420);
+    const to = Math.max(from + 50, Math.min(tr.length - 2, s + 680));
+    const heights = [];
+    for (let k = 0; k <= 72; k++) heights.push(tr.heightAt(from + ((to - from) * k) / 72));
+    this.hud.setDebug(lines, { from, to, heights, s, crests: this.mountain.climbs.filter((c) => c.s >= from && c.s <= to).map((c) => c.s) });
   }
 
   // -----------------------------------------------------------
@@ -1142,8 +1259,10 @@ export class Game {
       const behind = tr.heightAt(r.s - back);
       // 按世界高度跟随：身后陡坡抬高镜头，飞过洼地时镜头跟着离地高度走
       this.camPosTarget.y = Math.min(behind + lift + 6, Math.max(behind + lift, feet + lift));
-      this.camLookTarget.y = Math.min(feet + 4.5, Math.max(feet - 5.5, this.camLookTarget.y + (Math.max(0, height) * 0.6)));
-      k = 7 + 4 * speed;
+      // 上坡的时候视线往上抬，看得见坡顶还有多远（最多再抬 5 米，免得镜头仰得发晕）
+      const rise = Math.min(5, Math.max(0, tr.heightAt(r.s + look) - tr.heightAt(r.s)) * 0.6);
+      this.camLookTarget.y = Math.min(feet + 4.5 + rise, Math.max(feet - 5.5, this.camLookTarget.y + (Math.max(0, height) * 0.6)));
+      k = 6.5 + 4 * speed; // 谷底、坡顶这些坡度变化快的地方，镜头跟得稍微慢一点，不会绕着猫上下翻
     }
     const f = 1 - Math.exp(-k * dt);
     this.camera.position.lerp(this.camPosTarget, f);
@@ -1165,9 +1284,12 @@ export class Game {
       this.camera.position.y += (Math.random() - 0.5) * this.shake * 0.5;
       this.shake = Math.max(0, this.shake - dt * 2);
     }
-    // 视野：竖屏时适当加宽；速度、火箭、心流越强视野越大
+    // 视野：竖屏时适当加宽；速度、火箭、心流越强视野越大；发射和翻过坡顶时再一下子张开一点，
+    // 一秒左右退回去（越退越慢，像一口长气呼出去）
+    this.viewKick = Math.max(0, this.viewKick - dt * 1.1);
     const speedFov = this.mode === 'slide' ? Math.min(14, r.v * 0.26) + (r.rocketT > 0 ? 6 : 0) + (r.feverT > 0 ? 4 : 0) : 0;
-    const fov = this.baseFov + speedFov;
+    const kick = Math.min(1, this.viewKick);
+    const fov = this.baseFov + speedFov + kick * kick * 7;
     if (Math.abs(this.camera.fov - fov) > 0.05) {
       this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 4);
       this.camera.updateProjectionMatrix();

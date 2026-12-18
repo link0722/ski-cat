@@ -47,13 +47,16 @@ function distText(meters) {
   return meters >= 1000 ? `${(meters / 1000).toFixed(2)} 公里` : `${Math.round(meters)} 米`;
 }
 
-/** 结算提示：刷新纪录就祝贺；否则把最划算的一项升级指出来 */
+/** 结算提示：停在固定赛道的坡顶前就指一下那道坡；刷新纪录就祝贺；否则把最划算的一项升级指出来 */
 function resultTip(result) {
-  if (result.record) return '下一段更缓的坡就在前面：继续升级弹弓和雪橇，或者踩准加速带走冰面，还能更远！';
+  if (result.crest) {
+    return `停在了「${result.crest.name}」前面：三项升到 ${result.crest.tier} 级左右就翻得过去。${result.crest.tip}`;
+  }
+  if (result.record) return '下一段更高的反坡就在前面：继续升级弹弓和雪橇，或者踩准加速带走冰面，还能更远！';
   const cheapest = UPGRADE_KEYS.filter((key) => key !== 'income' && save.upgrades[key] < UPGRADES[key].max)
     .sort((a, b) => upgradeCost(a, save.upgrades[a]) - upgradeCost(b, save.upgrades[b]))[0];
   const advice = cheapest ? `先升「${UPGRADES[cheapest].name}」最划算：${slingNext(cheapest)}` : '三项装备都已满级，靠走线、加速带和道具再冲一冲！';
-  return `坡缓得抵不过摩擦就滑不动了。${advice}`;
+  return `上坡把动能吃光了。${advice}`;
 }
 
 /** 某一项升一级能换来什么（用于提示语） */

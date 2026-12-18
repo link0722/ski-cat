@@ -402,7 +402,7 @@ export class Hud {
       this.comboSig = '';
     }
     if (phase === 'aim') this.hint('按住向下拉，拉进金色完美区松手发射！', 'pull');
-    else if (phase === 'slide') this.hint('左右拖动转向 · 踩加速带、吃金币、冲过反坡', 'swipe');
+    else if (phase === 'slide') this.hint('左右拖动转向 · 贴着压实的雪道滑，躲开发白的粉雪', 'swipe');
     else this.hint(null);
     if (phase !== 'slide') this.joy(false);
     if (phase !== 'aim') this.setPower(0);
@@ -484,6 +484,89 @@ export class Hud {
     for (const k of ITEM_KEYS) Object.assign(this.items[k], st[k]);
     this.L.items.invalidate();
     this.refresh();
+  }
+
+  /**
+   * 调试面板：只能在开发环境里打开（game.debugKey），正式环境里没人调它。
+   * 左上角贴着一行行的物理状态，底下一条赛道纵向剖面：粗线是高度，竖线是坡顶，亮点是雪橇现在的位置。
+   * @param {string[]|null} lines 要显示的文字行（null = 收起来）
+   * @param {{from:number,to:number,heights:number[],s:number,crests:number[]}} [chart] 赛道剖面
+   */
+  setDebug(lines, chart) {
+    const L = this.L;
+    if (!lines) {
+      if (L.debug) L.debug.visible = false;
+      return;
+    }
+    if (!L.debug) {
+      L.debug = this.ui.layer('hud.debug', {
+        z: 90,
+        fit: (s) => [s.L + 10, s.T + 148, 440, 268],
+        paint: () => this.paintDebug(),
+      });
+    }
+    this.debugLines = lines;
+    this.debugChart = chart;
+    L.debug.visible = true;
+    L.debug.invalidate();
+  }
+
+  paintDebug() {
+    const c = this.L.debug.ctx;
+    const w = this.L.debug.w;
+    const h = this.L.debug.h;
+    c.clearRect(0, 0, w, h);
+    box(c, 0, 0, w, h, 10, 'rgba(8, 20, 40, .74)');
+    c.font = '600 12px Consolas, Menlo, monospace';
+    c.textAlign = 'left';
+    c.textBaseline = 'middle';
+    c.fillStyle = '#dff3ff';
+    (this.debugLines || []).forEach((line, index) => c.fillText(line, 10, 16 + index * 17));
+    const chart = this.debugChart;
+    if (!chart || chart.heights.length < 2) return;
+    const top = h - 86;
+    const left = 12;
+    const wide = w - 24;
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (const value of chart.heights) {
+      lo = Math.min(lo, value);
+      hi = Math.max(hi, value);
+    }
+    // 世界高度向上为正；画的时候上下各留 8 像素
+    const span = Math.max(4, hi - lo);
+    const n = chart.heights.length;
+    const x = (at) => left + (wide * (at - chart.from)) / (chart.to - chart.from);
+    const heightAt = (at) => {
+      const f = ((at - chart.from) / (chart.to - chart.from)) * (n - 1);
+      const i = Math.min(n - 2, Math.max(0, Math.floor(f)));
+      return chart.heights[i] + (chart.heights[i + 1] - chart.heights[i]) * (f - i);
+    };
+    const y = (height) => h - 8 - ((height - lo) * 58) / span;
+    c.strokeStyle = 'rgba(255, 255, 255, .35)';
+    c.lineWidth = 1;
+    for (const crest of chart.crests) {
+      c.beginPath();
+      c.moveTo(x(crest), top + 30);
+      c.lineTo(x(crest), h - 8);
+      c.stroke();
+    }
+    c.strokeStyle = '#ffe082';
+    c.lineWidth = 2;
+    c.beginPath();
+    chart.heights.forEach((height, index) => {
+      const at = chart.from + ((chart.to - chart.from) * index) / (n - 1);
+      if (index) c.lineTo(x(at), y(height));
+      else c.moveTo(x(at), y(height));
+    });
+    c.stroke();
+    c.fillStyle = '#69f0ae';
+    c.beginPath();
+    c.arc(x(chart.s), y(heightAt(chart.s)), 3.5, 0, Math.PI * 2);
+    c.fill();
+    c.fillStyle = 'rgba(223, 243, 255, .8)';
+    c.font = '11px Consolas, Menlo, monospace';
+    c.fillText(`纵向剖面 ${Math.round(chart.from - 12)} ~ ${Math.round(chart.to - 12)} 米`, left, top + 12);
   }
 
   /**

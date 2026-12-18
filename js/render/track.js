@@ -15,7 +15,7 @@ import { obstacleD } from '../core/physics.js';
 import { buildScenery, createSceneryAssets, createSpray } from './adventure.js';
 import {
   flatMat, InstancedSet, treeParts, rockParts, moundParts, mountainParts, coinParts, createFish, createSnowman,
-  createSnowball, createSlingPosts, createMarkerGate, boostTexture, trackTexture, flagParts as flagPartsOf, windsockParts, textTexture,
+  createSnowball, createSlingPosts, createFlag, createMarkerGate, boostTexture, trackTexture, flagParts as flagPartsOf, windsockParts, textTexture,
 } from './models.js';
 import { buildBiomes, buildFrozenTrail } from './biomes.js';
 import { grassParts, reedParts, crystalParts, icicleParts, iceSpikeParts, seracParts, wideRockParts, poleParts } from './props.js';
@@ -363,7 +363,7 @@ class ChunkView {
     return geo;
   }
 
-  /** 冰面、深雪、侧风区域的视觉表现（风向袋实例化） */
+  /** 冰面、压实雪道、深雪 / 粉雪、侧风区域的视觉表现（风向袋实例化） */
   buildZones() {
     const world = this.world;
     const socks = [];
@@ -372,9 +372,14 @@ class ChunkView {
       const from = Math.max(z.s0, this.s0), to = Math.min(z.s1, this.s1);
       if (z.type === 'ice') {
         this.body.add(new THREE.Mesh(this.ribbon(from, to, z.d0, z.d1, 0.07), world.assets.ice));
-      } else if (z.type === 'deep') {
-        const bump = (s, d) => 0.15 + hash(Math.round(s * 3) * 31 + Math.round(d * 3)) * 0.4;
-        this.body.add(new THREE.Mesh(this.ribbon(from, to, z.d0, z.d1, 0.06, bump), world.assets.deep));
+      } else if (z.type === 'deep' || z.type === 'powder') {
+        // 深雪和粉雪堆：一条乳白色的带，表面有隆起（粉雪更高更蓬松）；这些都是画上去的，物理碰撞不受影响
+        const powder = z.type === 'powder';
+        const bump = (s, d) => (powder ? 0.22 : 0.15) + hash(Math.round(s * 3) * 31 + Math.round(d * 3)) * (powder ? 0.5 : 0.4);
+        this.body.add(new THREE.Mesh(this.ribbon(from, to, z.d0, z.d1, 0.06, bump), powder ? world.assets.powder : world.assets.deep));
+      } else if (z.type === 'packed') {
+        // 压实的灯芯绒雪道：一条压出纹路的浅蓝灰色带，比两边的松雪看起来更硬、更快
+        this.body.add(new THREE.Mesh(this.ribbon(from, to, z.d0, z.d1, 0.05), world.assets.packed));
       } else {
         for (let s = from; s < to; s += 36) {
           socks.push([Math.max(s, this.s0), -1, Math.sign(z.strength)], [Math.min(s + 18, this.s1), 1, Math.sign(z.strength)]);
@@ -471,8 +476,21 @@ class ChunkView {
       if (m.big) {
         const band = m.biome != null ? this.world.mountain.bands.find((b) => b.index === m.biome) : null;
         const gold = !band && MILESTONES.some((x) => x.at === m.s);
-        const label = band ? band.name : `${m.s} 米`;
-        const gate = createMarkerGate(tr.widthAt(m.s) + (band ? 1.2 : 0), label, band ? band.color : gold ? 0xffb300 : 0x1e88e5, band ? band.ink : gold ? '#e0a000' : '#1e88e5');
+        // 固定赛道五道坡顶的地标（写着名字）比一般的拱门更高大：停下的时候一抬头就能看见下一次要翻过的坡顶
+        const crest = !!m.name;
+        const label = band ? band.name : m.name || `${m.s} 米`;
+        const ink = band ? band.ink : m.ink || (gold ? '#e0a000' : '#1e88e5');
+        const gate = createMarkerGate(tr.widthAt(m.s) + (band || crest ? 1.2 : 0) + (crest ? 1.6 : 0), label, band ? band.color : m.color || (gold ? 0xffb300 : 0x1e88e5), ink);
+        if (crest) {
+          gate.scale.set(1, 1.3, 1);
+          for (const side of [-1, 1]) {
+            const flag = createFlag(m.color);
+            flag.scale.setScalar(1.5);
+            const half = tr.widthAt(m.s) * 0.5 + 2.6;
+            this.placeOnGround(flag, m.s, side * half, 0);
+            this.body.add(flag);
+          }
+        }
         this.placeOnGround(gate, m.s, 0);
         this.body.add(gate);
       } else {
@@ -891,10 +909,20 @@ export class World {
     const dark = this.night;
     const terrainMap = trackTexture(theme.trackTex || 'corduroy');
     this.assets.terrain = new THREE.MeshLambertMaterial({ map: terrainMap, vertexColors: true, flatShading: true });
+    // 冰面覆盖层：淡蓝、半透明、强镜面高光（speculative 是旧版里的拼写错误，three.js 不认，一直没有高光）
     this.assets.ice = new THREE.MeshPhongMaterial({
-      color: dark ? 0x5f8fc0 : 0x9fe0ff, shininess: 120, speculative: 0xffffff, transparent: true, opacity: 0.84,
+      color: dark ? 0x5f8fc0 : 0x9fe0ff, shininess: 120, specular: 0xffffff, transparent: true, opacity: 0.84,
     });
     this.assets.deep = flatMat(dark ? 0xdde6f7 : 0xffffff);
+    // 压实的灯芯绒雪道：半透明的浅蓝灰，带着和雪道同一套的压纹；粉雪堆比深雪更乳白
+    const packedMap = trackTexture('corduroy').clone();
+    packedMap.needsUpdate = true;
+    packedMap.repeat.set(1, 2.5);
+    this.packedTex = packedMap;
+    this.assets.packed = new THREE.MeshLambertMaterial({ map: packedMap, color: dark ? 0x8fa6c8 : 0xc3d4ea, transparent: true, opacity: 0.55, depthWrite: false });
+    this.assets.powder = flatMat(dark ? 0xe4ecfb : 0xfdfaf4);
+    // 冰晶管道的冰肋：一道半透明的拱，隔一段一道，远远就能看出是一根管子
+    this.assets.rib = [{ geo: new THREE.TorusGeometry(14.6, 0.26, 5, 16, Math.PI), mat: flatMat(dark ? 0x9fc4e8 : 0xd6f4ff, { transparent: true, opacity: 0.6 }) }];
     this.seamMat = new THREE.MeshLambertMaterial({ side: THREE.DoubleSide, vertexColors: true }); // 并排两路之间的接缝、U 形弯的鼻尖
     // 路段路面的冰光：整片湖面最亮最厚，冰川 / 隧道的冰面次之，冻雨草坡只是一层薄光，冻住的滑痕再淡一些
     const gloss = (color, opacity) => {
@@ -946,14 +974,15 @@ export class World {
         this.sharedMat.add(p.mat);
       }
     };
-    const shared = ['tree', 'rock', 'mound', 'mountain', 'coin', 'windsock', 'lamp', 'icicle', 'serac', 'stalactite', 'crystal', 'grass', 'grassFrost', 'reed', 'pole', 'crag'];
+    const shared = ['tree', 'rock', 'mound', 'mountain', 'coin', 'windsock', 'lamp', 'icicle', 'serac', 'stalactite', 'crystal', 'grass', 'grassFrost', 'reed', 'pole', 'crag', 'rib'];
     for (const key of shared) register(this.assets[key]);
+    this.sharedTex.add(packedMap);
     this.sharedGeo.add(this.scenery.box);
     this.sharedGeo.add(this.scenery.puff);
     this.sharedMat.add(this.scenery.surface);
     this.sharedMat.add(this.scenery.light);
     // 地形、覆盖层、加速带、跳台的材质也是所有分块共用的
-    for (const key of ['terrain', 'ice', 'boost', 'deep', 'rampTop', 'rampSide']) this.sharedMat.add(this.assets[key]);
+    for (const key of ['terrain', 'ice', 'boost', 'deep', 'powder', 'packed', 'rampTop', 'rampSide']) this.sharedMat.add(this.assets[key]);
   }
 
   /** 接上雪橇滑痕（进游戏时调用一次；新开一局后再调一次让上一局的滑痕显形） */
@@ -980,6 +1009,42 @@ export class World {
   placeOnTrack(obj, s, d, h) {
     this.track.toWorld(s, d, h + this.track.bankAt(s, d), obj.position);
     obj.rotation.y = -this.track.headingAt(s);
+  }
+
+  /**
+   * 上局纪录旗：立在雪道右边的雪堤上、上一局停下的地方（mile 是局内显示的距离；0 = 还没有纪录，收起来）。
+   * 它只是路边的装饰，不参与碰撞；每一局开始时 Game.resetRun 摆一次，滑过它的时候游戏会报“超过上局纪录”
+   */
+  setRecord(mile) {
+    if (!mile) {
+      if (this.recordFlag) this.recordFlag.visible = false;
+      return;
+    }
+    if (!this.recordFlag) {
+      const flag = createFlag(0xffb300);
+      flag.scale.setScalar(2.4);
+      const plain = flatMat(0xffffff);
+      const board = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.96, 0.08), [plain, plain, plain, plain, new THREE.MeshBasicMaterial(), new THREE.MeshBasicMaterial()]);
+      board.name = 'recordBoard';
+      board.position.y = 3.5;
+      flag.add(board);
+      this.recordFlag = flag;
+      this.root.add(flag);
+    }
+    const board = this.recordFlag.getObjectByName('recordBoard');
+    this.recordTex?.dispose();
+    this.recordTex = textTexture(`上次纪录 ${mile} 米`, 512, 112, '#ffffff', '#e0a000');
+    for (const face of board.material) {
+      if (!face.isMeshBasicMaterial) continue;
+      face.map = this.recordTex;
+      face.needsUpdate = true;
+    }
+    const s = mile + SLING.startS;
+    const d = this.track.widthAt(s) * 0.5 + 2.8;
+    this.track.ensure(s + 4);
+    this.track.toWorld(s, d, 0.15 + bankHeightAt(this.track, Math.floor(s), d), this.recordFlag.position);
+    this.recordFlag.rotation.y = -this.track.headingAt(s);
+    this.recordFlag.visible = true;
   }
 
   /** 换弹弓外观（升级弹弓后立刻换新样式） */
@@ -1069,6 +1134,7 @@ export class World {
       }
     });
     this.disposeAssets();
+    this.recordTex?.dispose();
     this.root.clear();
     this.scene.remove(this.root);
     this._flags?.clear();
@@ -1078,9 +1144,10 @@ export class World {
     for (const parts of Object.values(this.assets)) {
       if (Array.isArray(parts)) for (const p of parts) p.geo.dispose();
     }
-    for (const key of ['terrain', 'ice', 'boost']) this.assets[key]?.dispose();
+    for (const key of ['terrain', 'ice', 'boost', 'packed', 'powder']) this.assets[key]?.dispose();
     this.ownMats?.forEach((mat) => mat.dispose());
     this.boostTex?.dispose();
+    this.packedTex?.dispose();
     for (const parts of this._flags?.values() || []) for (const p of parts) p.geo.dispose();
     this.scenery?.box.dispose();
     this.scenery?.puff.dispose();

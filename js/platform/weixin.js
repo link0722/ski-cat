@@ -43,6 +43,9 @@ export const platform = {
   /** 这个平台的 WebAudio 是标准实现：滤波器、按时间表调度都支持 */
   audio: { schedule: true, filter: true },
 
+  /** 开发环境：小游戏包永远是正式环境，调试面板和调试快捷键都不可用 */
+  dev: false,
+
   /** 环境不支持 WebGL2 时给玩家看的提示 */
   hint: ['请把微信升级到最新版后再试', 'iPhone 需要 iOS 15 以上的系统'],
 

@@ -58,11 +58,13 @@ export function start(canvas) {
     game.pointer(type, p);
   });
 
-  // 支持网页端通过 ?map=aurora 快速预览雪场皮肤（不修改存档）
+  // 支持网页端通过 ?map=aurora 快速预览雪场皮肤（不修改存档）；开发环境里 ?debug 打开调试面板
   let initMap = save.equipped.map || 'snow';
   if (typeof location !== 'undefined' && location.search) {
-    const m = new URLSearchParams(location.search).get('map');
+    const query = new URLSearchParams(location.search);
+    const m = query.get('map');
     if (m && MAP_SKIN_IDS.includes(m)) initMap = m;
+    if (platform.dev && query.has('debug')) game.debug = true;
   }
   game.loadMountain(initMap);
   ui.toHub();
