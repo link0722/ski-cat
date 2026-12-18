@@ -18,7 +18,9 @@ const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 export function steerTo(run, lane, gain = 3.6) {
   const speed = Math.max(1, run.v);
   const wind = run.wind * clamp(speed / 16, 0.25, 1);
-  const drift = run.surface === 'ice' ? ((speed * Math.sin(run.m) + wind) / run.stats.iceGrip) : 0;
+  // 冰面 / 湖面 / 冻住的滑痕上运动方向滞后得厉害：按当前抓地力补上打滑的提前量
+  const slick = run.grip < run.stats.grip * 0.5;
+  const drift = slick ? (speed * Math.sin(run.m) + wind) / run.grip : 0;
   const lateral = clamp((lane - run.d - drift) * gain - wind, -8, 8);
   const angle = Math.asin(clamp(lateral / speed, -0.48, 0.48));
   return run.airborne ? clamp(angle / run.stats.maxAngle, -0.09, 0.09) : angle / run.stats.maxAngle;

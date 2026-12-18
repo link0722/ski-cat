@@ -14,6 +14,7 @@ export const PHYS = {
   vLimit: 74, // 速度硬上限（约 266 千米/小时），只在极端俯冲时兜底
   carveK: 0.16, // 侧身转弯时的额外减速系数。圆滑盆没有刃，转弯本身几乎不损失速度，只按侧身角轻微扣一点
   airSteer: 0.3, // 空中转向能力（相对地面的比例）
+  airGripScale: 0.055, // 空中抓地力（相对雪面的比例）：几乎没有，落地前的姿态全靠起跳时的惯性
   hitSlow: 0.5, // 撞到障碍后速度保留比例
   stumbleTime: 0.7, // 撞击后踉跄时长
   fenceSlow: 0.85, // 蹭到赛道边缘雪堆时，每秒的速度保留比例
@@ -50,6 +51,34 @@ export const PHYS = {
   perfectLaunchLow: 0.85, // 弹弓甜点区下限
   perfectLaunchHigh: 0.98, // 弹弓甜点区上限
   perfectLaunchBoost: 1.12, // 完美弹射初速倍率
+};
+
+/**
+ * 路面材质。整座山按里程分成一段段路面不同的路段（见 levels.BIOMES），雪橇滑过冻住的滑痕也算冰面。
+ *   mu    雪面摩擦的倍率                      turn  转向能力的倍率
+ *   grip  抓地力：数字 = 雪面抓地力的倍率；'ice' / 'lake' = 用滑盆的冰面抓地力（远低于雪面，湖面再打七折）
+ */
+export const SURFACES = {
+  snow: { name: '雪面', mu: 1, grip: 1, turn: 1 },
+  ice: { name: '冰面', mu: PHYS.iceMuScale, grip: 'ice', turn: PHYS.iceTurnScale },
+  grass: { name: '草地', mu: 1.5, grip: 1.2, turn: 1.05 },
+  rime: { name: '冻雨草坡', mu: 0.55, grip: 0.45, turn: 0.7 },
+  lake: { name: '冰湖面', mu: 0.2, grip: 'lake', turn: 0.35 },
+  deep: { name: '深雪', mu: 1, grip: 1, turn: 1 }, // 路面上的深雪带：摩擦另加 PHYS.deepSnowMu
+  trail: { name: '冻住的滑痕', mu: 1, grip: 0.72, turn: 0.88 }, // 压实的雪冻硬了：摩擦和雪面一样（不靠它滑更远），但更“发飘”、抓地差两成多
+};
+/** 湖面比普通冰面更抓不住地：冰面抓地力再乘这么多 */
+export const LAKE_GRIP = 0.75;
+/** 路面材质编号 → 键（赛道采样按米存编号） */
+export const SURFACE_IDS = Object.keys(SURFACES);
+/** 路面材质键 → 编号 */
+export const SURFACE_CODE = Object.fromEntries(SURFACE_IDS.map((id, k) => [id, k]));
+
+/** 滑痕：雪橇压过的雪在身后这么远之外冻硬（再压上去按 SURFACES.trail 算） */
+export const TRAIL = {
+  freeze: 20, // 落后这么多米才算冻上（刚压过的还是松雪）
+  width: 0.5, // 滑痕半宽（米）：压痕左右各多出来这么多还算压在冻痕上
+  maxMeters: 20000, // 最多记住这么远的滑痕
 };
 
 /** 滑行摇杆参数（单位：屏幕像素）。只有左右两个方向：左右拖动 = 转向 */

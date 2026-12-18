@@ -10,13 +10,34 @@
 //     初速（弹弓）给的是动能；摩擦（滑盆）每米都在吃动能；坡度（走到哪了）在补动能。
 //   木盆摩擦大，坡一缓到 5° 就滑不动了；满级滑盆到 1.6° 还能保持速度。
 //
+// 路段类型（BIOMES）：整座山一段一段地换路面、天气和路边的生态 ——
+//   新雪坡 → 冰川隧道 → 暴雪松林 → 雪覆草坡 → 冻雨草坡 → 冰湖 → 风雪峡谷 → 冰塔林 → 高山雪脊，走完一圈循环。
+//   分界永远落在段落（section）的起点上：一段路从始至终只属于一种路段。
+//
+// 距离怎么由升级控制（这是“不升级就停在原地”的关键）：
+//   每一段的尽头有一道收尾反坡，大约 300 米一道。翻不翻得过去，只看到坡脚时还剩多少速度；而速度是弹弓给的初速
+//   减去一路摩擦、加上坡度补回来的净结余。所以每一道反坡都有一个“刚好翻得过去”的等级。
+//   PROFILE.gate 给每一道反坡定高度（放大只加陡、不加长，山的长相不随它变），让这个等级对上它所在的里程：
+//   L 级的雪橇翻得过去前面所有该翻的坡，停在第一道还翻不过去的坡前 —— 距离一道坡一道坡往上走，
+//   大约 520 + 45 × L 米（逐档实测值见 TARGET_CURVE；整张表按机器人实跑逐道调出来）。
+//   动能是累账的：每翻一道坡都要花掉一份，坡定得越高，后面的等级到 U 形弯前的大上坡时就越没劲 ——
+//   所以不是每道坡都越高越好，有的坡反而要削矮（倍数小于 1），给后面的等级省力气。
+//   缓坡的坡度（PROFILE.grade）只负责让各级在自己的里程范围内都有像样的巡航速度，不靠它卡人。
+//
 // 每一段 = [俯冲] + [引道] + 花式主体 + [缓坡助跑] + [收尾反坡]
-//   主体轮流是：缓坡巡航、连续起伏、跳台、半管碗池、台地加速带、回转旗门、弹跳垫、滑翔长坡、林间穿行。
+//   主体轮流是：缓坡巡航、连续起伏、跳台、半管碗池、台地加速带、回转旗门、弹跳垫、滑翔长坡、林间穿行，以及 U 形弯。
 //   引道 30 米：上一段坡顶腾空之后要飞 20 多米才落地，落地稳住之后跳台、旗门这些“要瞄准的东西”才开始出现。
-//   助跑 100~170 米：升级价值在这里兑现 —— 同样的缓坡，木盆越滑越慢，好盆越滑越快。
-//   反坡 6~16 米：吃掉两三成动能，坡脚铺一条 24 米的加速跑道；滑到坡脚时动能不够，这一局就停在这儿。
+//   助跑 100~170 米：升级价值在这里兑现 —— 同样的缓坡，木盆越滑越慢、好盆越滑越快。
+//   反坡 5~34 米（按倍数表放大，越高越陡、最陡约 30°）：吃掉一份动能，坡脚铺一条 24 米的加速跑道；滑到坡脚时动能不够，这一局就停在这儿。
 //   俯冲只在“反坡高过这一段的自然落差”时才补，保证整座山一直在往下走。
-//   平面：每段带一点弯道，净朝向始终夹在 ±62° 以内 —— 整条路一路向前，不会绕回来贴到自己
+//
+// 平面：大约每 1.2 公里一个 150° 的 U 形弯（半径 42~50 米；两个之间至少隔 260 米，隔够 760 米一定来一个），左右交替。
+//       出弯那条路和进弯那条路先并排一小段、
+//       随即以 30° 张开各走各的（离弯心 250 米外就相距 150 米以上），所以只会“擦肩”不会“重叠”。
+//       并排的那一小段里，两侧雪堤各让到两路中线的一半处，中间由渲染层补一道雪脊（让多少见 trackdata.capW）。
+//       普通弯道是每段开头的一个小 S 弯，走完这一段正好回到车道中线上。
+// U 形弯的剖面是真正的 U：先是一道大上坡（普通反坡的 1.3 倍高），冲过坡顶落进收窄到 26 米的弯心 ——
+//       横断面是一个 U 形槽（窄窄的平底、陡峭的槽壁，外侧更高），绕过去之后紧接一道很陡的下坡冲出去。
 //
 // 实体（金币、障碍、加速带……）直接带着“本局状态”字段（taken / knocked / used），
 // 物理和渲染共用同一批对象；重开一局只要调 resetMountain() 清掉标记。
@@ -27,24 +48,113 @@ import { PHYS, MILESTONES, getMapSkin } from './config.js';
 export const CHUNK_LEN = 128;
 /** 山体种子。换一个数字 = 换一座山 */
 export const SEED = 7413;
+
+// -------------------------------------------------------------
+// 路段类型
+// -------------------------------------------------------------
+
+/**
+ * 路段类型表：整座山按里程一段一段地往下走，走完一圈后跳过第一段循环。
+ *   len      这一段希望从它的起点往后延伸至少这么多米（实际分界落在段落起点上，见 Mountain.switchBand）
+ *   surface  路面（config.SURFACES 的键）     snow 飘雪浓度 0~1
+ *   width    这一段里的雪道全宽范围（米）
+ *   color    路段拱门的立柱颜色；ink 横幅文字颜色；tip 进入时的提示
+ *   tunnel   冰隧道里：顶是封住的 —— 不种树、没有雪村、不放 U 形弯和林间穿行
+ *   grass / rocks / seracs / lake / deep / wind / trees 是这一段的生态和小气候，生成器和渲染层各自取用
+ */
+export const BIOMES = [
+  { id: 'snow', name: '新雪坡', tip: '压实的灯芯绒雪道', surface: 'snow', snow: 0.25, len: 600, width: [30, 36], color: 0x1e88e5, ink: '#1e88e5' },
+  { id: 'tunnel', name: '冰川隧道', tip: '顶上封住的冰洞，路面全是冰', surface: 'ice', snow: 0, len: 280, width: [28, 32], tunnel: true, color: 0x00838f, ink: '#00838f' },
+  { id: 'forest', name: '暴雪松林', tip: '大雪封路，深雪会陷', surface: 'snow', snow: 0.92, len: 320, width: [28, 32], trees: true, deep: true, color: 0x2e7d32, ink: '#2e7d32' },
+  { id: 'meadow', name: '雪覆草坡', tip: '草露了头：阻力大、抓地好', surface: 'grass', snow: 0.35, len: 450, width: [30, 36], grass: true, color: 0x827717, ink: '#827717' },
+  { id: 'rime', name: '冻雨草坡', tip: '草上挂冰，又滑又飘雪', surface: 'rime', snow: 0.7, len: 450, width: [28, 34], grass: true, wind: true, color: 0x5e35b1, ink: '#5e35b1' },
+  { id: 'lake', name: '冰湖', tip: '湖面全是冰，几乎抓不住地', surface: 'lake', snow: 0.3, len: 560, width: [36, 38], lake: true, wind: true, color: 0x0277bd, ink: '#0277bd' },
+  { id: 'canyon', name: '风雪峡谷', tip: '两壁夹着的窄道，侧风乱刮', surface: 'snow', snow: 0.55, len: 540, width: [26, 28], rocks: true, wind: true, color: 0xbf360c, ink: '#bf360c' },
+  { id: 'glacier', name: '冰塔林', tip: '冰面穿行在冰塔之间', surface: 'ice', snow: 0.4, len: 550, width: [28, 32], seracs: true, color: 0x00695c, ink: '#00695c' },
+  { id: 'ridge', name: '高山雪脊', tip: '风口上的高山雪脊', surface: 'snow', snow: 0.45, len: 600, width: [27, 32], wind: true, color: 0x283593, ink: '#283593' },
+];
+
+/** 路段“到点”的宽限量（米）：离目标还差这么多以内的段落起点就算到了，免得每一段都被最长的那个段落拖后太多 */
+const BAND_SLACK = 150;
+
+/** 装饰用的确定性随机数（和渲染层同一套：保证每次生成的落点一样） */
+export function hash(n) {
+  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return x - Math.floor(x);
+}
+
 /** 收尾反坡的坡顶长度（米）：速度够快会从这里腾空飞出去 */
 const CREST = 4;
 /** 每段主体开头的引道长度（米） */
 const LEAD = 30;
 /** 高处反坡前补的俯冲坡度 */
 const DIVE_SLOPE = 0.4;
+/** 回头弯转过的角度和半径范围（米）。不是正好的 180°：出弯的路和进弯的路张开 30°，很快各走各的 */
+export const HAIRPIN_TURN = 150;
+const HAIRPIN_R_MIN = 42;
+const HAIRPIN_R_MAX = 50;
+/** 两个 U 形弯之间至少隔这么远（米） */
+const HAIRPIN_GAP_MIN = 260;
+/** 离上一个 U 形弯够了这么远（而且这一段放得下）就一定来一个：大约每 1.2 公里一个，中间留给别的路段轮换。
+ *  调小它 U 形弯更密，头几公里凑不齐十种路段（check-levels 会查） */
+const HAIRPIN_GAP_MAX = 760;
+/** U 形弯前“大上坡”的高度 = 普通收尾反坡 × 这个倍数，最高 HAIRPIN_TALL_MAX 米 */
+export const HAIRPIN_CLIMB = 1.3;
+export const HAIRPIN_TALL_MAX = 26;
+export const HAIRPIN_UP = 0.42; // 大上坡的坡度（约 23°）：又陡又短，冲上去比同样高度的缓坡更吃初速
+export const HAIRPIN_CREST = 6; // 大上坡坡顶的平台长度（米）：横窄的一道，速度够快就从这里飞出去
+export const HAIRPIN_SHELF = 22; // 出弯后先接这么长一段近平的“底部”再开始陡下坡：整个弯（两条路的末端 + 鼻尖）差不多一样高，是一块完整的平台
+export const HAIRPIN_ARC_GRADE = 0.9; // 弯心比普通缓坡再缓一成
+export const HAIRPIN_DIVE = 0.52; // 出弯后那道陡下坡的坡度
+export const HAIRPIN_RUNOUT = 36; // 陡下坡接回普通缓坡的长度（米）
+/** U 形槽横断面：弯心全宽收窄到 26 米，正中 2 × 5.5 米是平底，两侧槽壁高 6.4（外侧）/ 3.4（内侧）米 */
+export const HAIRPIN_WIDTH = 26;
+export const HAIRPIN_FLOOR = 5.5;
+export const HAIRPIN_WALL_OUT = 6.4;
+export const HAIRPIN_WALL_IN = 3.4;
+/** 普通弯道（每段开头的小 S 弯）最多拐出去多少度；每转 1° 至少要用的长度（米）；已经在中线上时最多随机摆这么多度 */
+const COURSE_LIMIT = 8;
+const WIGGLE = 1.6;
+const TURN_RADIUS = 1.8;
+/** 路线偏离“车道中线”的上限（米）：每一段的小 S 弯以把路线带回中线为目标，走完一段不能偏出这么多 */
+const LANE_LIMIT = 4;
+/** 普通弯道拐弯时要和已走过的路保持的距离（米） */
+const AVOID_DIST = 72;
+/** “已走过的路”位置登记表的网格边长（米） */
+const GRID_CELL = 24;
+/** 路线要提前生成到玩家前方这么远（米）。远山等大件装饰、以及两条路并排时雪堤让多少，
+ *  都要等后面至少 CAP_LOOKAHEAD 米的路线生成出来才能定；再加上渲染流式加载的提前量（最多 640 米） */
+export const ROUTE_LOOKAHEAD = 1800;
+
+/** 把角度折算到 (−180°, 180°] */
+const wrapAngle = (deg) => ((((deg + 180) % 360) + 360) % 360) - 180;
 
 /**
  * 目标曲线：弹弓/滑盆/操控三项同步升级的玩家，等级 L 大约能滑到 TARGET_START + TARGET_PER_LEVEL × L 米。
- * 0 级约 300 米（二十秒一局），满级约 4500 米（三分多钟一局）。PROFILE 按它解算。
+ * 0 级约 520 米（四十来秒一局），满级约 5200 米（三分多钟一局）。
+ * 实际的距离是一道坡一道坡跳着长的（见 TARGET_CURVE），自检拿那条曲线逐档核对，不许倒退。
  */
-export const TARGET_START = 300;
-export const TARGET_PER_LEVEL = 42;
+export const TARGET_START = 520;
+export const TARGET_PER_LEVEL = 45;
+/**
+ * 三个部件同级升到 L 级时，沿引导线开的机器人实测能滑多远（只跑前 5 公里左右的那一段山）。
+ * 每 5 级一档，每档的值都是 node tools/check-levels.mjs --curve 实跑出来再填的；改动物理、反坡倍数表或山体之后要重跑。
+ */
+export const TARGET_CURVE = [
+  527, 735, 739, 747, 1612, 1675, 1737, 2187, 2194, 3017, 3027, 3538, 3539, 3542, 4387, 4390, 4393, 4394, 4909, 4913, 5238,
+];
 
 /**
  * 山的可调参数
- *   grade  缓坡的基础坡度表（坡脚里程 → 坡度，分段线性）。node tools/check-levels.mjs --calibrate 会实测解算这张表。
+ *   grade  缓坡的基础坡度表（里程 → 坡度，分段线性）。每一档是“这一级刚够不着下一档”的坡度。
  *   climb  收尾反坡的高度表（坡脚里程 → 相对坡脚要爬升的米数，分段线性）。
+ *   gate   每一道普通收尾反坡的高度倍数（第 n 项 = 第 n 道，后面的都按最后一项；U 形弯前的大上坡不参与，
+ *          始终是普通反坡的 HAIRPIN_CLIMB 倍）。反坡大约 300 米一道：每一道都刚好高到“再低几级的雪橇翻不过去”，
+ *          升几级才翻得过去 —— 距离就是这样一道坡一道坡往上走的。
+ *          大于 1 只加陡不加长（最陡到 CLIMB_STEEP），小于 1 = 把这道坡削矮：它拦不住谁，只为给后面的等级
+ *          省下翻坡的动能（不然 U 形弯前的大上坡一个都翻不过去）。
+ *          整张表按头 5 公里的 11 道普通反坡、用机器人实跑 0~100 级逐档调出来；改动之后用
+ *          node tools/check-levels.mjs --curve 实跑，把新的距离曲线填进 TARGET_CURVE，再跑一遍自检。
  */
 export const PROFILE = {
   grade: [
@@ -52,11 +162,25 @@ export const PROFILE = {
     [2820, 0.0587], [3240, 0.0523], [3660, 0.0478], [4080, 0.0437], [4500, 0.0355], [8000, 0.0248], [30000, 0.0142],
   ],
   climb: [[0, 2.5], [150, 4.5], [300, 6], [1000, 8], [2000, 10.5], [3000, 13], [4500, 16], [8000, 20], [30000, 30]],
+  // 前 12 项是头 5 公里的普通反坡（坡脚 229 / 507 / 1175 / 1435 / 2162 / 2439 / 2743 / 3504 / 3800 / 4094 / 4858 / 5184 米），
+  // 最后一项管 5.2 公里以外的所有坡：机器人满级只滑到 5.2 千米，这一项不卡人，保持 1（不放大）——
+  // 越往下滑坡越缓，30 公里外一段路自己只下降十来米，放大了的反坡一段一段累上去，雪道会真的往回爬
+  // （check-levels 全量跑 128 公里：任意一点比之前 1500 米内的最低点最多高出 80 米）。
+  // 头 5 公里：0 级停在 507 米那道；第二个 U 形弯（1668 米）要 35 级才绕得过去，第三个（3005 米）要 60 级，
+  // 第四个（4360 米）要 90 级；满级停在 5184 米那道。1435 / 2743 / 4094 米三道削矮（拦不住谁，只为省下动能给大上坡），
+  // 2162 / 3504 / 3800 / 4858 / 5184 米五道是 20~34 米的大坡。
+  // 改动之后用 node tools/check-levels.mjs --curve 实跑核对
+  gate: [
+    1, 1.1, 1.4, 0.79, 1.85, 1.13, 0.95, 2.41, 1.5, 0.81, 2, 1.79,
+    1,
+  ],
   /** 山脚的位置：过了这里坡度就基本不再变缓（留一点上涨空间给皮肤、道具和操作） */
   footAt: 8000,
 };
 
 /** 收尾反坡的坡度：起点附近 0.21，山脚附近 0.28（越深的坡越高，加陡一些免得动辄几百米长） */
+/** 放大后的反坡最陡到多少（约 30°）：坡长不变，倍数再大高度也就到这里 */
+export const CLIMB_STEEP = 0.58;
 export const CLIMB_NEAR = 0.21;
 export const CLIMB_FAR = 0.28;
 
@@ -76,20 +200,30 @@ export const gradeAt = (s) => Math.max(0.004, tableAt(PROFILE.grade, s));
 export const climbHeightAt = (s) => tableAt(PROFILE.climb, s);
 /** 收尾反坡的坡度 */
 export const climbSlopeAt = (s) => CLIMB_NEAR + (CLIMB_FAR - CLIMB_NEAR) * Math.min(1, s / PROFILE.footAt);
+/**
+ * 第 n 道收尾反坡的高度要乘几倍（见 PROFILE.gate）。
+ * 坡变高坡就变长，后面每道坡的里程都会跟着挪，所以按“第几道”记，不按里程记。
+ */
+export const gateAt = (n) => PROFILE.gate[Math.min(Math.max(0, n | 0), PROFILE.gate.length - 1)];
 
-/** 障碍的碰撞半径与高度（top：跳得比它高就能越过） */
+/** 障碍的碰撞半径与高度（top：跳得比它高就能越过）。amp：会左右摆动的障碍的幅度 */
 const OBSTACLES = {
   mound: { r: 1.0, top: 0.85 },
   tree: { r: 0.85, top: 3.2 },
   rock: { r: 1.0, top: 1.3 },
   snowman: { r: 0.85, top: 2.6, amp: 1.15 },
   snowball: { r: 0.95, top: 1.5, amp: 1.1 },
+  icicle: { r: 0.9, top: 3.4 }, // 冰隧道：洞顶垂到路上的冰锥
+  serac: { r: 1.3, top: 2.4 }, // 冰塔林：挡路的冰塔
 };
 
-/** 各类路段最早出现的里程（米）：先用缓坡和起伏教会玩家，再逐个上新东西 */
+/** 各类“花式段落”最早出现的里程（米）：先用缓坡和起伏教会玩家，再逐个上新东西 */
 const AVAILABLE = {
-  cruise: 0, rollers: 0, forest: 240, kicker: 300, halfPipe: 440, spring: 500, slalom: 640, plateau: 820, glide: 980,
+  cruise: 0, rollers: 0, hairpin: 0, forest: 240, kicker: 300, halfPipe: 440, spring: 500, slalom: 640, plateau: 820, glide: 980,
 };
+
+/** 撞倒方式相同的静态障碍（渲染层按种类合并绘制） */
+export const SOLID_BLOCKS = ['tree', 'rock', 'mound', 'icicle', 'serac'];
 
 /**
  * 可复现的伪随机数生成器（mulberry32）
@@ -180,6 +314,42 @@ export function sliceRange(list, lo, hi, key = 's') {
   return list.slice(a, end);
 }
 
+const PEAK_POS = { x: 0, y: 0, z: 0 };
+
+/**
+ * 第 ci 块里的远山（渲染和自检共用的一套落点）。
+ * 先按装饰用的伪随机在离雪道 95~205 米的地方挑一个位置，再一档一档往外推，
+ * 直到整座山（山脚半径 + 雪堤）离任何一段路线都足够远 —— 盘山道一路横着走，后面还会有别的路从旁边经过，
+ * 所以必须等路线生成到这一块前方很远之后才能定下来（见 ROUTE_LOOKAHEAD）。
+ * @param {import('./trackdata.js').TrackData} track
+ * @param {number} ci 分块序号
+ * @returns {Array<{s:number, d:number, r:number, h:number}|null>} 左右各 3 座；null = 这一侧让不开，不摆
+ */
+export function placePeaks(track, ci) {
+  const out = [];
+  const s0 = ci * CHUNK_LEN;
+  for (const side of [-1, 1]) {
+    for (let k = 0; k < 3; k++) {
+      const n = ci * 31 + k * 7 + (side > 0 ? 3 : 0);
+      const s = s0 + hash(n) * CHUNK_LEN;
+      const r = 50 + hash(n + 2) * 55;
+      const margin = r * 1.16 + 58; // 山脚最远伸到 1.16r，再加上对方雪堤的 51 米和一点余量
+      const base = 95 + hash(n + 1) * 110;
+      let placed = null;
+      for (let step = 0; step < 9; step++) {
+        const d = side * (base + step * 40);
+        track.toWorld(s, d, 0, PEAK_POS);
+        if (track.routeClear(PEAK_POS.x, PEAK_POS.z, margin)) {
+          placed = { s, d, r, h: 60 + hash(n + 3) * 95 };
+          break;
+        }
+      }
+      out.push(placed);
+    }
+  }
+  return out;
+}
+
 export class Mountain {
   /** @param {string} mapId 雪场皮肤 ID */
   constructor(mapId = 'snow') {
@@ -187,12 +357,32 @@ export class Mountain {
     this.r = rng(SEED);
     this.s = 0; // 已生成的里程
     this.heading = 0; // 当前平面朝向（度，右为正）
+    this.course = 0; // 当前“前进方向”（度）：每过一个 U 形弯就掉头 180°，普通弯道只在它两侧小幅摆动
+    this.turnSide = rng(SEED + 1)() < 0.5 ? -1 : 1; // 下一个 U 形弯的方向：左右交替
+    this.hairpins = []; // 每个 U 形弯：弯心弧的起止里程、方向、半径，以及弯前大上坡的起点
+    this.lastHairpin = -1e9; // 上一个 U 形弯弯心结束时的里程
+    this._hairpinPlan = null; // 抽好的 U 形弯尺寸（hairpin() 直接照这个画，不再抽第二次）
+    this.troughs = []; // U 形槽横断面：弯心弧上两侧的槽壁
+    this.exits = 0; // 已经放过几道普通的收尾反坡（倍数表按这个序号取；U 形弯前的大上坡不占号）
+    this.bands = []; // 展开后的路段（按里程）：{ ...BIOMES[i], index, lap, from }
+    this._queue = []; // 排队中的下一种路段（提前知道下一个是不是 U 形弯，这一段就要提前走直线）
+    this._noBend = false; // 这一段不走随机弯道：U 形弯本身，以及紧挨在它前后的那两段
+    this._turned = 0; // 本段已经拐出去多少度（助跑段要拐回来）
+    this._straight = { from: 0 }; // 本段从哪里开始是直线（助跑起点）
+    // 已走过的路的位置登记表（每 4 米一个点）：普通弯道拐弯前先查一下会不会贴到它
+    this._px = 0;
+    this._pz = 0;
+    this._ph = 0;
+    this._grid = new Map();
+    this._nextRecord = 0;
+    this.latOffset = 0; // 当前位置偏离“这条车道中线”多少米（右为正）；每过一个 U 形弯清零
+    this.baseS = 0;
     this.lastTurn = 1;
     this.width = 34; // 当前雪道全宽
     this.pieces = [];
-    this.sections = [];
+    this.sections = []; // 每个段落：{ type, s0, s1, band }
     this.halves = []; // 半管碗池段（两侧抬高的碗壁）
-    this.climbs = []; // 每一道收尾反坡：坡脚、坡顶里程与高度（自检和校准用）
+    this.climbs = []; // 每一道收尾反坡（含 U 形弯前的大上坡）：坡脚、坡顶里程与高度
     this.coins = [];
     this.fish = [];
     this.obstacles = [];
@@ -202,7 +392,7 @@ export class Mountain {
     this.gates = [];
     this.flags = [];
     this.zones = [];
-    this.markers = []; // 里程牌：每 100 米路边一块牌子，每 500 米和每个里程碑处横跨雪道一道拱门
+    this.markers = []; // 里程牌：每 100 米路边一块牌子，每 500 米、里程碑和路段分界处横跨雪道一道拱门
     this.villages = []; // 路边雪村的锚点
     this.trees = []; // 靠近雪道的生态树（纯装饰，在护栏之外）
     this.line = [{ s: 0, d: 0 }];
@@ -218,6 +408,7 @@ export class Mountain {
     this.nextMarker = 100;
     this.nextFish = 220;
     this.nextVillage = 620;
+    this.bands.push({ ...BIOMES[0], index: 0, lap: 0, from: 0 });
     this.start();
   }
 
@@ -241,6 +432,22 @@ export class Mountain {
     return gradeAt(this.s);
   }
 
+  /** 正在生成的这一段所属的路段类型（BIOMES 的一项展开后的对象） */
+  get band() {
+    return this.bands[this.bands.length - 1];
+  }
+
+  /**
+   * 里程 s 处的路段类型。分界落在段落起点上：只要路线已经生成过这里，结果就不会再变。
+   * @param {number} s 里程
+   * @returns {object} { ...BIOMES[i], index, lap, from }
+   */
+  bandAt(s) {
+    const list = this.bands;
+    for (let i = list.length - 1; i > 0; i--) if (s >= list[i].from) return list[i];
+    return list[0];
+  }
+
   /** 半宽 */
   get half() {
     return this.width * 0.5;
@@ -249,7 +456,7 @@ export class Mountain {
   /** 一直生成到 target 米（含） */
   extend(target) {
     if (this.s >= target) return;
-    const sorted = [this.coins, this.obstacles, this.flags, this.trees].map((list) => [list, list.length]);
+    const sorted = [this.coins, this.obstacles, this.flags, this.trees, this.markers].map((list) => [list, list.length]);
     while (this.s < target) this.next();
     // 一个段落里各元素是边算边放的，落点不一定按里程递增：把这一轮新加的部分原地排好序
     for (const [list, from] of sorted) {
@@ -262,43 +469,113 @@ export class Mountain {
   // 基础操作
   // -------------------------------------------------------------
 
-  /** 追加一段坡面。len 取整，保证 1 米采样恰好落在分段边界上；转角记入当前朝向，bend() 靠它守住 ±62°。 */
+  /** 生成器自己也沿着路线走一遍（和赛道采样同一套积分），每 4 米把位置登记到网格里 */
+  recordPath(len, turnRad) {
+    const steps = Math.round(len);
+    const per = turnRad / steps;
+    for (let k = 0; k < steps; k++) {
+      this._ph += per;
+      this._px += Math.sin(this._ph);
+      this._pz -= Math.cos(this._ph);
+      this.latOffset += Math.sin(this._ph - (this.course * Math.PI) / 180);
+      if (++this._nextRecord >= 4) {
+        this._nextRecord = 0;
+        const key = `${Math.floor(this._px / GRID_CELL)},${Math.floor(this._pz / GRID_CELL)}`;
+        let bucket = this._grid.get(key);
+        if (!bucket) this._grid.set(key, (bucket = []));
+        bucket.push({ x: this._px, z: this._pz, s: this.baseS + k + 1 });
+      }
+    }
+  }
+
+  /** 追加一段坡面。len 取整，保证 1 米采样恰好落在分段边界上；转角记入当前朝向，bend() 靠它守住车道中线。 */
   piece(len, slope, o = {}) {
     len = Math.max(1, Math.round(len));
     const turn = o.turn || 0;
+    this.baseS = this.s;
     this.pieces.push({ len, slope, width: o.width ?? this.width, turn, wave: o.wave || null, hop: !!o.hop });
-    this.heading += turn;
+    this.recordPath(len, (turn * Math.PI) / 180);
+    this.heading = wrapAngle(this.heading + turn);
     this.s += len;
   }
 
   /**
-   * 为一段长 len 的坡段挑一个水平弯道：角度与方向随机，半径不小于约 76 米，
-   * 净朝向始终夹在 ±62° 以内。
-   * @param {number} len 这段坡的长度 @param {number} limit 最大转角（度）
-   * @returns {number} 转角（度，右为正）
+   * 假如从当前位置拐出一段长 len、总共转 turnRad 弧度的弯，会不会贴到已经走过的路？
+   * 只看沿路相隔 110 米以上的旧路（紧挨着的前后路段本来就该连在一起）。
    */
-  bend(len, limit = 34) {
-    if (this.r() < 0.14) return 0;
-    const max = Math.min(limit, len * 0.75);
-    let dir = this.r() < 0.74 ? -this.lastTurn : this.lastTurn;
-    let ang = max * this.rand(0.45, 1);
-    if (Math.abs(this.heading + dir * ang) > 62) dir = -dir;
-    if (Math.abs(this.heading + dir * ang) > 62) ang = Math.min(ang, Math.max(0, 62 - Math.abs(this.heading)));
-    this.lastTurn = dir;
-    return Math.round(dir * ang * 10) / 10;
+  clearAhead(len, turnRad) {
+    const reach = Math.ceil(AVOID_DIST / GRID_CELL);
+    const per = turnRad / len; // 每米转多少弧度
+    let x = this._px, z = this._pz, h = this._ph;
+    const steps = Math.round(len);
+    for (let k = 0; k < steps; k++) {
+      h += per;
+      x += Math.sin(h);
+      z -= Math.cos(h);
+      if (k % 4) continue;
+      const gx = Math.floor(x / GRID_CELL);
+      const gz = Math.floor(z / GRID_CELL);
+      for (let ox = -reach; ox <= reach; ox++) {
+        for (let oz = -reach; oz <= reach; oz++) {
+          const bucket = this._grid.get(`${gx + ox},${gz + oz}`);
+          if (!bucket) continue;
+          for (let i = 0; i < bucket.length; i++) {
+            const p = bucket[i];
+            if (Math.abs(p.s - this.baseS) < 110) continue;
+            if ((p.x - x) ** 2 + (p.z - z) ** 2 < AVOID_DIST * AVOID_DIST) return false;
+          }
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * 一段开头的小 S 弯该拐多少度：引道拐出 T 度，主体一路按这个偏角走，助跑的前半段再拐回来，
+   * 横向位移 ≈ tan(T) × (引道的一半 + 主体 + 拐回来那一段的一半)。目标是走完这一段正好回到车道中线上；
+   * 已经在中线上时只留一点随机的小摆动（最多 WIGGLE 度），路线不至于完全笔直。
+   * 拐之前先确认不会贴到已经走过的路；怎么拐都回不到中线附近时，取离中线最近的那个。
+   * @param {number} rest 主体的长度
+   * @returns {number} 引道的转角（度，右为正）
+   */
+  leadBend(rest) {
+    const reach = LEAD + rest;
+    const max = Math.min(COURSE_LIMIT, LEAD / TURN_RADIUS, LEAD * 0.75);
+    const ideal = (Math.atan(-this.latOffset / reach) * 180) / Math.PI; // 正好回到中线要拐的角度
+    const wiggle = Math.max(0, Math.min(WIGGLE, max - Math.abs(ideal))) * Math.max(0.45, this.r()) * (this.r() < 0.74 ? -this.lastTurn : this.lastTurn);
+    const turn = Math.round(clamp(ideal + wiggle, -max, max) * 10) / 10;
+    let best = 0, bestOff = Math.abs(this.latOffset);
+    for (const candidate of [turn, Math.round(turn * 5) / 10, 0]) {
+      const offset = Math.abs(this.latOffset + Math.tan((candidate * Math.PI) / 180) * reach);
+      const clear = !candidate || this.clearAhead(LEAD, (candidate * Math.PI) / 180);
+      if (offset <= LANE_LIMIT && clear) return this.takeLead(candidate);
+      if (clear && offset < bestOff) {
+        best = candidate; // 回不到中线附近：至少往中线靠一点
+        bestOff = offset;
+      }
+    }
+    return this.takeLead(best);
+  }
+
+  /** 引道就按这个角度拐：记下这一段拐出去多少度（助跑段照这个拐回来）和方向 */
+  takeLead(turn) {
+    this._turned = turn;
+    if (turn) this.lastTurn = Math.sign(turn);
+    return turn;
   }
 
   /**
    * 开始一个新段落：记下里程、定宽度，引导线从上一段的落点出发。
-   * 默认引导线在前 settle 米里平移到新位置（左右最多 ±(半宽−7) 米），之后走直线。
+   * 默认引导线在前 settle 米里平移到新位置（左右最多 ±(半宽−7) 米），之后走直线；给了 laneTo 就固定停在那个位置。
    * @param {number} width 雪道全宽 @param {number} len 整段长度 @param {number} settle 引导线走完横移的距离
+   * @param {number|null} laneTo 引导线最后停的横向位置（null = 随机）
    */
-  begin(width, len, settle) {
+  begin(width, len, settle, laneTo = null) {
     this._s0 = this.s;
     this._len = Math.max(1, len);
     this.width = width;
     this._lanePrev = this._laneNext;
-    this._laneNext = (this.r() * 2 - 1) * (this.width * 0.5 - 7);
+    this._laneNext = laneTo ?? (this.r() * 2 - 1) * (this.width * 0.5 - 7);
     this._laneStop = clamp(settle / this._len, 0.1, 0.9);
     this._laneFn = null;
   }
@@ -329,10 +606,26 @@ export class Mountain {
     return lerp(this._lanePrev, this._laneNext, k);
   }
 
-  /** 收尾：登记段落、记录引导线、摆鱼干/里程牌/雪村 */
+  /**
+   * 一段开始前看看要不要换路段：当前路段延伸够长了，就从这一段起换下一种。
+   * 隧道里不放 U 形弯和林间穿行 —— 封了顶转不过 180°，也不该有树；赶上这两种段落就先留在原路段里，下一段再换。
+   * @param {string} type 这一段的类型
+   */
+  switchBand(type) {
+    const cur = this.band;
+    const index = cur.index === 0 ? 1 : 1 + (cur.index % (BIOMES.length - 1)); // 0→1→…→8→1→…
+    const def = BIOMES[index];
+    if (this.s < cur.from + cur.len - BAND_SLACK) return;
+    if (def.tunnel && (type === 'hairpin' || type === 'forest')) return;
+    const lap = index === 1 ? cur.lap + 1 : cur.lap;
+    this.bands.push({ ...def, index, lap, from: this.s });
+  }
+
+  /** 收尾：登记段落、记录引导线、摆鱼干/里程牌/雪村/路段拱门 */
   end(type) {
     const s1 = this.s;
-    this.sections.push({ type, s0: this._s0, s1 });
+    const band = this.band;
+    this.sections.push({ type, s0: this._s0, s1, band: band.index });
     this.lastType = type;
     // 里程引导线：默认引导线登记“横移结束”的拐点；自定义折线的拐点已经直接按 lane() 摆放，只登记终点
     if (!this._laneFn) this.line.push({ s: this._s0 + this._laneStop * this._len, d: this._laneNext });
@@ -343,17 +636,22 @@ export class Mountain {
     }
     while (this.nextMarker <= s1) {
       if (this.nextMarker > this._s0) {
-        const big = this.nextMarker % 500 === 0 || MILESTONES.some((m) => m.at === this.nextMarker);
+        const big = this.nextMarker % 500 === 0 || MILESTONES.some((x) => x.at === this.nextMarker);
         this.markers.push({ s: this.nextMarker, big, hit: false });
       }
       this.nextMarker += 100;
+    }
+    // 新路段的第一段：横跨雪道一道写着路段名字的拱门（离别的拱门不到 30 米的不立）
+    if (band.from === this._s0 && band.from >= 250) {
+      const at = band.from + 10;
+      if (!this.markers.some((m) => m.big && Math.abs(m.s - at) < 30)) this.markers.push({ s: at, big: true, hit: false, biome: band.index });
     }
     if (s1 >= this.nextFish) {
       const s = Math.round(this._s0 + this._len * (this._laneFn ? 0.22 : 0.42));
       this.fish.push({ s, d: this.lane(s), h: 1.35, taken: false, pulled: false });
       this.nextFish = s1 + this.rand(230, 380);
     }
-    if ((type === 'cruise' || type === 'forest') && s1 >= this.nextVillage) {
+    if ((type === 'cruise' || type === 'forest') && s1 >= this.nextVillage && !band.tunnel && !band.lake && !band.rocks) {
       this.villages.push({ s: Math.round(this._s0 + this._len * 0.3) });
       this.nextVillage = s1 + this.rand(520, 760);
     }
@@ -414,8 +712,13 @@ export class Mountain {
     this.obstacles.push(o);
   }
 
-  /** 按里程挑一种障碍：近处是雪包/石头，往深处才出现树、雪人、滚雪球 */
+  /** 按所在的路段挑一种障碍 */
   pickBlock() {
+    const b = this.band;
+    if (b.tunnel) return this.r() < 0.6 ? 'icicle' : 'mound';
+    if (b.seracs) return this.r() < 0.6 ? 'serac' : 'mound';
+    if (b.lake) return this.r() < 0.75 ? 'snowman' : 'snowball';
+    if (b.rocks) return this.r() < 0.75 ? 'rock' : 'mound';
     const roll = this.r();
     if (this.s > 1500 && roll < 0.14) return 'snowball';
     if (this.s > 900 && roll < 0.3) return 'snowman';
@@ -428,23 +731,45 @@ export class Mountain {
     this.zones.push({ type, s0: Math.round(s0), s1: Math.round(Math.min(s1, s0 + 100)), d0, d1, strength });
   }
 
-  /** 缓坡段的花样：冰面快线 / 深雪 / 侧风 */
+  /** 缓坡段的花样：冰面快线 / 深雪 / 侧风，比例跟着路段类型走 */
   sprinkleZone(s0, len) {
+    const b = this.band;
     const roll = this.r();
     const at = s0 + 10 + this.rand(0, Math.max(1, len - 48));
     const half = this.half;
-    if (roll < 0.28) {
+    // 冰面 / 深雪 / 侧风 各自的概率
+    let pIce = 0.28, pDeep = 0.14, pWind = 0.08;
+    if (b.tunnel) {
+      pIce = 0; pDeep = 0.42; pWind = 0; // 洞顶塌下来的雪堆
+    } else if (b.seracs) {
+      pIce = 0.36; pDeep = 0.1; pWind = 0.06;
+    } else if (b.lake || b.id === 'ridge') {
+      pIce = 0.1; pDeep = 0.3; pWind = 0.26;
+    } else if (b.rocks || (b.wind && !b.grass)) {
+      pIce = 0.18; pDeep = 0.12; pWind = 0.32;
+    } else if (b.deep) {
+      pIce = 0.14; pDeep = 0.42; pWind = 0.08;
+    } else if (b.grass) {
+      pIce = 0.16; pDeep = 0.1; pWind = 0.2;
+    }
+    if (roll < pIce) {
       // 冰面：摆在引导线这一侧，贴上去更滑更快
       const side = Math.sign(this.lane(at + 12)) || 1;
-      const a = side * 1.5, b = side * (half - 0.5);
-      this.zone('ice', at, at + this.rand(24, 34), Math.min(a, b), Math.max(a, b));
-    } else if (roll < 0.42) {
+      const a = side * 1.5, edge = side * (half - 0.5);
+      this.zone('ice', at, at + this.rand(24, 34), Math.min(a, edge), Math.max(a, edge));
+    } else if (roll < pIce + pDeep) {
       // 深雪：摆在引导线另一侧，飘过去会陷
       const side = -(Math.sign(this.lane(at + 12)) || 1);
       this.zone('deep', at, at + this.rand(20, 30), side > 0 ? 5 : -half, side > 0 ? half : -5);
-    } else if (roll < 0.5 && s0 > 900) {
-      this.zone('wind', s0 + 6, s0 + len - 8, -half, half, this.sign() * this.rand(1.0, 2.0));
+    } else if (roll < pIce + pDeep + pWind && s0 > 700) {
+      this.zone('wind', s0 + 6, s0 + len - 8, -half, half, this.sign() * this.rand(1.0, 2.4));
     }
+  }
+
+  /** 这一段雪道的全宽：落在路段给的范围 [w0, w1] 和这个段落自己的范围 [lo, hi] 的交集里 */
+  piste(lo, hi) {
+    const w = this.band.width;
+    return Math.round(this.rand(Math.max(w[0], lo), Math.min(w[1], hi)));
   }
 
   // -------------------------------------------------------------
@@ -458,9 +783,14 @@ export class Mountain {
    */
   exitClimb(feature) {
     const at = this.s + feature;
-    const height = climbHeightAt(at) * this.rand(0.97, 1.03);
-    const up = climbSlopeAt(at);
-    const climb = Math.max(6, Math.round(height / up));
+    // 这是第几道普通的收尾反坡。放大只加陡、不加长：坡长始终等于“不放大时”的长度 ——
+    // 倍数表只管谁能翻过去，山的长相（每一段的里程、U 形弯落在哪）不随它变
+    const scale = gateAt(this.exits++);
+    const base = climbHeightAt(at) * this.rand(0.97, 1.03);
+    const climb = Math.max(6, Math.round(base / climbSlopeAt(at)));
+    // 坡长不变，放大只加陡；陡到 CLIMB_STEEP 就到顶了（倍数表里再大的数也只按这个高度算）
+    const height = Math.min(base * scale, climb * CLIMB_STEEP);
+    const up = height / climb;
     this._climb = { at, climb, height, up };
     return climb + CREST;
   }
@@ -468,23 +798,36 @@ export class Mountain {
   /**
    * 开一段：[俯冲] + [引道]，主体由调用方接着画。
    * 俯冲只在反坡高过“引道 + 主体 + 助跑”的自然落差时才补，保证整段净下坡。
-   * @param {number} width 这一段的雪道全宽
-   * @param {number} rest 主体的长度
-   * @param {number} approachLength 主体之后缓坡助跑的长度
-   * @param {number} drop 引道 + 主体 + 助跑的自然落差（米）
-   * @param {number} leadSlope 引道的坡度
+   * @param {object} o
+   *   width 这一段的雪道全宽；rest 主体的长度；approach 主体之后缓坡助跑的长度（U 形弯没有，省略）
+   *   drop 引道 + 主体 + 助跑的自然落差（米）；leadSlope 引道的坡度
+   *   tail 收尾的长度（U 形弯自己给出；null = 普通的收尾反坡）
+   *   laneTo 引导线最后停的横向位置（null = 随机）；settle 引导线在前多少米内平移到位（null = 落地稳住之后再移）
    * @returns {{off:number, feature:number}} off = 主体起点相对段落起点的偏移；feature = 俯冲 + 引道 + 主体 + 助跑的总长
    */
-  open(width, rest, approachLength, drop, leadSlope = this.grade) {
-    const need = climbHeightAt(this.s + LEAD + rest + approachLength * 0.6) * 1.03 + 2 - drop;
+  open({ width, rest, approach = 0, drop, leadSlope = this.grade, tail = null, laneTo = null, settle = null }) {
+    // 这里的坡高不乘倍数表：按倍数放大后的反坡可能比这一段的落差还高（这一段整体略有爬升），
+    // 那也不用补俯冲 —— 整座山在上千米的尺度上始终在往下走（自检按窗口核对），而且俯冲会白送动能，反坡就拦不住人了
+    const need = climbHeightAt(this.s + LEAD + rest + approach * 0.6) * 1.03 + 2 - drop;
     const dive = Math.max(0, Math.round(need / DIVE_SLOPE));
-    const first = this.s < 230; // 头两段不补俯冲：刚出发先平稳地滑一会儿
-    const feature = (first ? 0 : dive) + LEAD + rest + approachLength;
+    const first = this.s < 230; // 第一段不补俯冲：刚出发先平稳地滑一会儿
+    // 引道：平时带一点随机弯道；要走直线的段落（U 形弯本身和它前后的那两段）用引道把朝向对正当前前进方向
+    let lead = LEAD;
+    let leadTurn;
+    if (this._noBend) {
+      leadTurn = Math.round(wrapAngle(this.course - this.heading) * 10) / 10;
+      lead = Math.max(LEAD, Math.ceil(Math.abs(leadTurn) * 1.6)); // 转角越大引道越长，弯道半径不小于约 90 米
+      this._turned = 0; // 这一段拐出去多少度，close() 在助跑段拐回来
+    } else {
+      leadTurn = this.leadBend(rest);
+    }
+    const feature = (first ? 0 : dive) + lead + rest + approach;
+    const total = tail ?? this.exitClimb(feature);
     // 引导线：落地稳住之后才横移到新位置，主体后半段和整条助跑都走直线，正对坡脚的加速跑道
-    this.begin(width, feature + this.exitClimb(feature), (first ? 0 : dive) + 30 + rest * 0.5);
+    this.begin(width, feature + total, settle ?? (first ? 0 : dive) + 30 + rest * 0.5, laneTo);
     if (dive && !first) this.piece(dive, DIVE_SLOPE);
-    this.piece(LEAD, leadSlope, { turn: this.bend(LEAD, 12) });
-    return { off: (dive && !first ? dive : 0) + LEAD, feature };
+    this.piece(lead, leadSlope, { turn: leadTurn });
+    return { off: (dive && !first ? dive : 0) + lead, feature };
   }
 
   /**
@@ -494,19 +837,31 @@ export class Mountain {
   close(approachLength) {
     const grade = this.grade;
     const start = this.s;
-    this.piece(approachLength, grade * this.rand(0.94, 1.06), { wave: { amp: 0.014, period: 46, phase: this.rand(0, 6) } });
+    this._straight = { from: start };
+    // 助跑前半段把这一段拐出去的角度原路拐回来：段末朝向重新对正，路线贴着车道中线
+    const homing = Math.round(-this._turned * 10) / 10;
+    const homingLen = homing ? Math.max(LEAD, Math.ceil(Math.abs(homing) * TURN_RADIUS)) : 0;
+    if (homingLen) {
+      if (homingLen >= approachLength - 8) throw new Error('助跑长度不足以拐回来');
+      this.piece(homingLen, grade * this.rand(0.96, 1.04), { turn: homing });
+    }
+    this.piece(approachLength - homingLen, grade * this.rand(0.94, 1.06), { wave: { amp: 0.014, period: 46, phase: this.rand(0, 6) } });
     this.coinLine(start + 8, start + approachLength - 30, 5);
     const { at, climb, height, up } = this._climb;
     if (this.s !== at) throw new Error(`段落主体长度与计划不符：${this.s} ≠ ${at}`);
-    this.climbs.push({ s: at, top: at + climb, h: height });
-    // 坡脚铺一条加速跑道：刚从远处飞下来、落地压在上面也算踩到
+    this.climbRunway(at, height, up);
+    this.piece(climb, -up); // 反坡走直线：下一段的位置和朝向都从这里重新出发
+    this.piece(CREST, 0.03, { hop: true });
+    this.coinLine(at + 3, at + climb - 3, 4);
+  }
+
+  /** 一道反坡：坡脚铺 24 米加速跑道、坡脚两侧插旗、登记。刚从远处飞下来、落地压在跑道上也算踩到 */
+  climbRunway(at, height, up = climbSlopeAt(at)) {
+    this.climbs.push({ s: at, top: at + Math.max(6, Math.round(height / up)), h: height });
     this.boost(at - 24, 0, 6, 24, PHYS.boostAdd * 0.7);
     if (height >= 5) {
       for (const side of [-1, 1]) this.flags.push({ s: at - 1, d: side * (this.half - 1.2), color: 0xe53935 });
     }
-    this.piece(climb, -up, { turn: this.bend(climb, 8) });
-    this.piece(CREST, 0.03, { hop: true });
-    this.coinLine(at + 3, at + climb - 3, 4);
   }
 
   // -------------------------------------------------------------
@@ -520,11 +875,67 @@ export class Mountain {
     this.villages.push({ s: 26 });
   }
 
-  /** 生成下一段 */
+  /** U 形弯的尺寸（米）。只抽两个随机数：助跑长度和半径 */
+  planHairpin() {
+    const s0 = this.s;
+    const approachLength = Math.round(this.rand(130, 190));
+    const r = this.rand(HAIRPIN_R_MIN, HAIRPIN_R_MAX);
+    // 大上坡不参与标定：永远是同里程普通反坡的 HAIRPIN_CLIMB 倍（坡长只由里程决定，弯心落在哪里不随倍数表变）
+    const ordinary = climbHeightAt(s0 + LEAD + approachLength);
+    const tall = Math.min(HAIRPIN_TALL_MAX, ordinary * HAIRPIN_CLIMB);
+    const climb = Math.max(12, Math.round(tall / HAIRPIN_UP));
+    const dive = Math.max(14, Math.round((tall + 3) / HAIRPIN_DIVE));
+    const arc = Math.round((HAIRPIN_TURN / 180) * Math.PI * r); // 10 段各转 15°
+    return { approachLength, r, tall, climb, dive, arc, shelf: HAIRPIN_SHELF };
+  }
+
+  /** 轮到下一段了：离上一个 U 形弯的弯心已经够远（而且这一段自己不是 U 形弯）、这里又放得下，那就一定来一个 */
+  hairpinDue() {
+    return this.lastType !== 'hairpin' && this.s - this.lastHairpin >= HAIRPIN_GAP_MAX && this.hairpinFits();
+  }
+
+  /** 这里放不放得下一个 U 形弯：和上一个隔得太近、或者正在隧道里都不行。放得下就把尺寸抽好留着用 */
+  hairpinFits() {
+    // 头两段先平稳地滑一会儿（出发、适应转向）：第一个 U 形弯最早出现在第三段
+    const ok = this.exits >= 2 && !this.band.tunnel && this.s - this.lastHairpin >= HAIRPIN_GAP_MIN;
+    this._hairpinPlan = ok ? this.planHairpin() : null;
+    return ok;
+  }
+
+  /**
+   * 生成下一段：下一种路段提前一步排好队，这样紧挨在 U 形弯前后的那两段能提前走直线。
+   * 排队时放得下的 U 形弯，轮到它时可能和上一个离得太近（前一段比预想的短）—— 作废，临时另选一段。
+   */
   next() {
-    const near = this.s < 230;
-    const pool = near ? ['cruise', 'rollers'] : Object.keys(AVAILABLE).filter((k) => k !== this.lastType && this.s >= AVAILABLE[k]);
-    this[pool[Math.floor(this.r() * pool.length)]]();
+    let type = null;
+    while (this._queue.length && !type) {
+      const queued = this._queue.shift();
+      if (queued !== 'hairpin' || this.hairpinFits()) type = queued;
+    }
+    if (!type) type = this.pickType(this.lastType, false);
+    if (type !== 'hairpin' && this.hairpinDue()) type = 'hairpin'; // 排到的不是 U 形弯，但离上一个已经够远、这里又放得下：这就来一个
+    this.switchBand(type);
+    this._queue.push(this.pickType(type));
+    this._noBend = this.lastType === 'hairpin' || type === 'hairpin' || this._queue[0] === 'hairpin';
+    this[type]();
+  }
+
+  /**
+   * 挑一种路段：不跟上一种重复。头两段不放 U 形弯（先平稳地滑一会儿）；离上一个 U 形弯够 260 米就可能抽到，
+   * 够 760 米则一定来一个（第一个够 130 米就来）；中间留给别的路段轮换。隧道里没有 U 形弯、林间穿行和半管碗池。
+   * @param {string} after 上一种路段
+   * @param {boolean} allowHairpin 这一轮能不能选 U 形弯（false = 刚作废了一个，换别的）
+   */
+  pickType(after, allowHairpin = true) {
+    if (this.sections.length < 1) return ['cruise', 'rollers'][Math.floor(this.r() * 2)]; // 第一段：先平稳地滑一会儿
+    const band = this.band;
+    const gap = this.s - this.lastHairpin;
+    const hairpinOk = allowHairpin && this.hairpinFits();
+    const pool = Object.keys(AVAILABLE).filter((k) => k !== after && this.s >= AVAILABLE[k] && (k !== 'hairpin' || hairpinOk) && !(band.tunnel && (k === 'forest' || k === 'halfPipe')));
+    const due = this.hairpins.length ? gap >= HAIRPIN_GAP_MAX : gap >= HAIRPIN_GAP_MIN * 0.5;
+    if (due && hairpinOk) return 'hairpin';
+    if (hairpinOk) pool.push('hairpin', 'hairpin'); // U 形弯比别的路段更容易被抽到
+    return pool[Math.floor(this.r() * pool.length)];
   }
 
   /** 缓坡巡航：最常见的一段，花样靠路面上的冰面/深雪和路边的障碍 */
@@ -532,10 +943,10 @@ export class Mountain {
     const s0 = this.s;
     const far = this.far;
     const g = this.grade;
-    const first = s0 < 240;
-    const rest = Math.round(this.rand(50, 80));
-    const approachLength = Math.round(this.rand(100, 170));
-    const { off } = this.open(this.rand(29, 35), rest, approachLength, (LEAD + rest + approachLength) * g);
+    const first = s0 < 240; // 第一段短一些：早点滑到有花样的路段
+    const rest = Math.round(first ? this.rand(44, 56) : this.rand(50, 80));
+    const approachLength = Math.round(first ? this.rand(100, 120) : this.rand(100, 170));
+    const { off } = this.open({ width: this.piste(29, 35), rest, approach: approachLength, drop: (LEAD + rest + approachLength) * g });
     const a = s0 + off;
     this.piece(rest, g * this.rand(0.94, 1.06), { wave: { amp: 0.014, period: 44, phase: this.rand(0, 6) } });
     this.coinLine(a + 8, a + rest - 8, 5);
@@ -557,14 +968,15 @@ export class Mountain {
     const s0 = this.s;
     const far = this.far;
     const g = this.grade;
-    const count = 1 + Number(this.r() < 0.55) + Number(far > 0.3 && this.r() < 0.4);
+    const first = s0 < 240;
+    const count = first ? 1 : 1 + Number(this.r() < 0.55) + Number(far > 0.3 && this.r() < 0.4);
     const down = 16 + Math.round(6 * far), up = 12 + Math.round(5 * far);
     const steep = g + 0.26 + 0.1 * far, rise = 0.11 + 0.04 * far;
     const tail = 10;
     const rest = count * (down + up + 17) + tail;
     const approachLength = Math.round(this.rand(100, 140));
     const drop = count * (down * steep - up * rise) + tail * g + (LEAD + approachLength) * g;
-    const { off } = this.open(this.rand(30, 34), rest, approachLength, drop);
+    const { off } = this.open({ width: this.piste(30, 34), rest, approach: approachLength, drop });
     this.boost(s0 + off - 4, 0, 5, 5, PHYS.boostAdd * 1.5);
     for (let k = 0; k < count; k++) {
       this.piece(down, steep);
@@ -587,7 +999,7 @@ export class Mountain {
     const run = 34, tail = 8;
     const rest = 9 + run + tail;
     const approachLength = Math.round(this.rand(100, 150));
-    const { off } = this.open(this.rand(32, 36), rest, approachLength, (LEAD + rest + approachLength) * g, g + 0.02);
+    const { off } = this.open({ width: this.piste(32, 36), rest, approach: approachLength, drop: (LEAD + rest + approachLength) * g, leadSlope: g + 0.02 });
     const len = this._len;
     const side = this.sign();
     const rampD = side * Math.min(4.5, this.half - 6);
@@ -596,7 +1008,7 @@ export class Mountain {
     this.ramps.push({ s: s0 + off + 3, d: rampD, w: 5, len: 9, used: false });
     this.boost(s0 + off - 3, rampD - this.lane(s0 + off - 3), 4.5, 5, PHYS.boostAdd * 1.5);
     this.piece(9, g * 0.8);
-    this.piece(run, g, { turn: this.bend(run, 16) });
+    this.piece(run, g);
     this.piece(tail, g * 0.9);
     this.coinArc(s0 + off + 12, 0, 6, 4.2, 2.6 + 1.6 * far);
     this.close(approachLength);
@@ -612,7 +1024,7 @@ export class Mountain {
     const rest = bowl + tail;
     const approachLength = Math.round(this.rand(100, 140));
     const drop = bowl * 0.62 * (g + 0.05) - bowl * 0.38 * 0.05 + tail * g + (LEAD + approachLength) * g;
-    const { off } = this.open(36, rest, approachLength, drop);
+    const { off } = this.open({ width: this.piste(34, 38), rest, approach: approachLength, drop });
     const len = this._len;
     const amp = this.half * 0.78;
     const side = this.sign();
@@ -640,7 +1052,7 @@ export class Mountain {
     const g = this.grade;
     const flat = Math.round(this.rand(44, 54));
     const approachLength = Math.round(this.rand(110, 160));
-    const { off } = this.open(28, flat, approachLength, LEAD * g + flat * 0.018 + approachLength * g);
+    const { off } = this.open({ width: this.piste(28, 32), rest: flat, approach: approachLength, drop: LEAD * g + flat * 0.018 + approachLength * g });
     const a = s0 + off;
     this.piece(flat, 0.012 + this.rand(0, 0.008), { wave: { amp: 0.01, period: 40, phase: 0 } });
     this.boost(a + 10, -3.5, 5.5, 6, PHYS.boostAdd * 1.5);
@@ -662,7 +1074,7 @@ export class Mountain {
     const tail = 10;
     const rest = count * spacing + tail;
     const approachLength = Math.round(this.rand(100, 150));
-    const { off } = this.open(28, rest, approachLength, (LEAD + rest + approachLength) * g + rest * 0.02);
+    const { off } = this.open({ width: this.piste(28, 32), rest, approach: approachLength, drop: (LEAD + rest + approachLength) * g + rest * 0.02 });
     const len = this._len;
     const sway = Math.min(6, this.half - 7);
     const knots = [];
@@ -685,7 +1097,7 @@ export class Mountain {
     const g = this.grade;
     const rest = 44;
     const approachLength = Math.round(this.rand(100, 150));
-    const { off } = this.open(32, rest, approachLength, (LEAD + rest * 0.6 + approachLength) * g, g + 0.012);
+    const { off } = this.open({ width: this.piste(30, 34), rest, approach: approachLength, drop: (LEAD + rest * 0.6 + approachLength) * g, leadSlope: g + 0.012 });
     const len = this._len;
     const padD = this.sign() * Math.min(5, this.half - 8);
     this.route([[(off - 5) / len, padD], [(off + 30) / len, padD * 0.5]], (this.r() * 2 - 1) * (this.half - 7), off + rest + 6);
@@ -704,15 +1116,64 @@ export class Mountain {
     const rest = 20 + 6 + 70;
     const approachLength = Math.round(this.rand(110, 160));
     const run = Math.max(g * 0.7, 0.035);
-    const { off } = this.open(34, rest, approachLength, 20 * 0.42 + 70 * run + approachLength * g, g + 0.01);
+    const { off } = this.open({ width: this.piste(32, 36), rest, approach: approachLength, drop: 20 * 0.42 + 70 * run + approachLength * g, leadSlope: g + 0.01 });
     const a = s0 + off;
     this.piece(20, 0.42);
     this.piece(6, 0.02, { hop: true });
     this.boost(a + 4, 0, 5, 5, PHYS.boostAdd * 1.5);
-    this.piece(70, run, { turn: this.bend(70) });
+    this.piece(70, run);
     this.coinArc(a + 26, 0, 9, 5, 4.5 + 2 * far);
     this.close(approachLength);
     this.end('glide');
+  }
+
+  /**
+   * U 形弯：大上坡 → 收窄的弯心（U 形槽）→ 陡下坡。
+   * 弯心是一段 150° 的弧，横断面是 U 形槽：正中一小条平底，两侧槽壁陡峭地升起来（外侧更高），
+   * 进弯的车速会把你甩上外壁、再滑回槽底。两侧每隔 14 米插一面红蓝小旗，远远就能看出要掉头。
+   * 弯心内侧的雪堤只伸到离弧心 12 米的地方，中间由渲染层补一个雪包封口。
+   */
+  hairpin() {
+    const s0 = this.s;
+    const g = this.grade;
+    const side = this.turnSide;
+    this.turnSide = -side; // 左右交替
+    const { approachLength, r, tall, climb, dive, arc, shelf } = this._hairpinPlan || this.planHairpin();
+    this._hairpinPlan = null;
+    const rest = approachLength + climb + HAIRPIN_CREST + arc + shelf + dive + HAIRPIN_RUNOUT;
+    const drop = (LEAD + approachLength) * g - tall + arc * g * HAIRPIN_ARC_GRADE + shelf * 0.02 + dive * HAIRPIN_DIVE + HAIRPIN_RUNOUT * g - 4;
+    const { off } = this.open({ width: HAIRPIN_WIDTH, rest, drop, tail: 0, laneTo: 0, settle: 36 });
+    const a = s0 + off;
+    this._climb = null;
+    this._straight = { from: a };
+    // 助跑：积攒冲上大上坡的速度
+    this.piece(approachLength, g * this.rand(0.94, 1.06), { wave: { amp: 0.014, period: 46, phase: this.rand(0, 6) } });
+    this.coinLine(a + 8, a + approachLength - 26, 5);
+    this.climbRunway(a + approachLength, tall, HAIRPIN_UP);
+    this.piece(climb, -HAIRPIN_UP);
+    this.piece(HAIRPIN_CREST, 0.02, { hop: true });
+    this.coinLine(a + approachLength + 3, a + approachLength + climb - 3, 4);
+    // 弯心：收窄的 U 形槽里绕 180°
+    const a0 = this.s;
+    // 槽壁：弯的外侧（离弧心远的那一边）高，内侧矮。side 记的是“外壁在哪一侧”
+    this.troughs.push({ s0: a0, s1: a0 + arc, side: -side, floor: HAIRPIN_FLOOR, out: HAIRPIN_WALL_OUT, inn: HAIRPIN_WALL_IN });
+    const seg = Math.floor(arc / 10), wider = arc % 10; // 长度取整后多出来的几米分给前几段
+    for (let k = 0; k < 10; k++) this.piece(seg + (k < wider ? 1 : 0), g * HAIRPIN_ARC_GRADE * this.rand(0.96, 1.04), { turn: side * 15 });
+    this.course = wrapAngle(this.course + side * HAIRPIN_TURN);
+    this.latOffset = 0; // 出弯的地方就是新车道的中线
+    this.lastTurn = side;
+    for (let s = a0 + 8, k = 0; s < a0 + arc - 8; s += 14, k++) {
+      const color = k % 2 ? 0xe53935 : 0x1e88e5;
+      for (const edge of [-1, 1]) this.flags.push({ s: Math.round(s), d: edge * (this.half - 1.2), color });
+    }
+    this.coinLine(a0 + 20, a0 + arc - 20, 5);
+    this.hairpins.push({ s0: a0, s1: a0 + arc, side, r, a0: a }); // a0 = 弯前那条直路的起点（大上坡的助跑）
+    this.lastHairpin = a0 + arc;
+    // 出弯先是近平的底部，接着是一道陡下坡冲出去，再接回普通缓坡
+    this.piece(shelf, 0.02);
+    this.piece(dive, HAIRPIN_DIVE);
+    this.piece(HAIRPIN_RUNOUT, g);
+    this.end('hairpin');
   }
 
   /** 林间穿行：树贴着两侧护栏长，路里也散落几个雪包和石头 */
@@ -722,7 +1183,7 @@ export class Mountain {
     const g = this.grade;
     const rest = Math.round(this.rand(50, 80));
     const approachLength = Math.round(this.rand(100, 160));
-    const { off } = this.open(30, rest, approachLength, (LEAD + rest + approachLength) * g, g);
+    const { off } = this.open({ width: this.piste(30, 34), rest, approach: approachLength, drop: (LEAD + rest + approachLength) * g, leadSlope: g });
     const a = s0 + off;
     this.piece(rest, g * this.rand(0.95, 1.05));
     for (let s = a - 14; s < a + rest + 6; s += 7.5) {

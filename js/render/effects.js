@@ -2,9 +2,10 @@
 // effects.js —— 高性能视觉特效：
 //   1. Particles：脏区间追踪 + 零 GC 发射（无活跃粒子时跳过 GPU 上传）
 //   2. Snowfall：纯 GPU Vertex Shader 飘雪/樱花花瓣/火山火星/荧光孢子/冰晶，CPU 0 循环 0 上传
-//   3. SkiTrail：雪板划痕（支持高速/心流变色）
+//   3. SkiTrail：雪橇滑痕（落在身后冻成冰；心流时流光变色）
 // =============================================================
 import * as THREE from '../../vendor/three.module.min.js';
+import { TRAIL } from '../core/config.js';
 
 const _tmpColor = new THREE.Color();
 
@@ -304,74 +305,117 @@ export class Snowfall {
   }
 }
 
+/** 滑痕的横断面：每个点 6 个顶点，组成三条带 —— 左雪棱、当中的沟、右雪棱（单位：米） */
+const GROOVE = [-0.62, -0.2, -0.2, 0.2, 0.2, 0.62];
+const GROOVE_LIFT = [0, 0.07, 0.03, 0.03, 0.07, 0];
+
 /**
- * 雪板在雪地上留下的两道划痕（支持心流模式流光变色）
+ * 雪橇滑痕：滑盆压过雪面留下的一道压痕 —— 两道被挤高的雪棱夹着正中的一条沟。
+ * 刚压过的地方是惨白的压实雪；落在身后约 TRAIL.freeze 米开外就冻成透亮的冰蓝
+ * （物理上也是从那里开始按冰面算，见 core/trail.js）。
+ * 每挪 0.4 米记一个点，最多保留 max 个点（约 600 米），满了就把最早的挤掉。
  */
 export class SkiTrail {
-  /** @param {number} max 每道划痕最多保留的点数 */
-  constructor(max = 220) {
+  /** @param {number} max 最多保留多少个点 */
+  constructor(max = 1500) {
     this.max = max;
     this.n = 0;
-    this.posArr = new Float32Array(max * 4 * 3);
+    this.posArr = new Float32Array(max * 18);
+    this.colArr = new Float32Array(max * 24); // RGBA：第四个分量是透明度
+    this.sAt = new Float32Array(max); // 每个点的里程：算它落在身后多远、冻上了没有
     const idx = [];
     for (let i = 0; i < max - 1; i++) {
-      for (const ski of [0, 2]) {
-        const a = i * 4 + ski, b = a + 1, c = a + 4, d = a + 5;
+      for (const strip of [0, 2, 4]) {
+        const a = i * 6 + strip, b = a + 1, c = a + 6, d = c + 1;
         idx.push(a, c, b, b, c, d);
       }
     }
     const geo = new THREE.BufferGeometry();
     const posAttr = new THREE.BufferAttribute(this.posArr, 3);
+    const colAttr = new THREE.BufferAttribute(this.colArr, 4);
     posAttr.setUsage(THREE.DynamicDrawUsage);
+    colAttr.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('position', posAttr);
+    geo.setAttribute('color', colAttr);
     geo.setIndex(idx);
-    this.mat = new THREE.MeshBasicMaterial({ color: 0xa9c9e8, transparent: true, opacity: 0.36, depthWrite: false, side: THREE.DoubleSide });
+    this.mat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide });
     this.mesh = new THREE.Mesh(geo, this.mat);
     this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 2;
+    this.head = -1e9; // 滑痕最前端所在的里程
     this.last = new THREE.Vector3(1e9, 0, 0);
+    this.fever = false;
   }
 
-  /** 根据是否处于心流极速状态切换划痕色调 */
+  /** 第 i 个点的 6 个顶点上色：k = 0 刚压出来的雪，k = 1 已经冻成冰 */
+  paint(i) {
+    const k = Math.max(0, Math.min(1, (this.head - this.sAt[i] - 2) / (TRAIL.freeze - 2)));
+    const snow = this.fever ? [1, 0.93, 0.66] : [0.97, 0.985, 1];
+    const groove = this.fever ? [1, 0.82, 0.4] : [0.93 - 0.35 * k, 0.96 - 0.08 * k, 1];
+    const grooveAlpha = this.fever ? 0.6 : 0.36 + 0.46 * k;
+    const base = i * 24;
+    const col = this.colArr;
+    // 雪棱：外脚几乎透明，棱顶压实了更实一些；沟：压实雪 → 冰
+    const ridge = [0.1 + 0.12 * (1 - k), 0.5 - 0.2 * k];
+    for (let v = 0; v < 6; v++) {
+      const out = base + v * 4;
+      if (v === 2 || v === 3) {
+        col[out] = groove[0]; col[out + 1] = groove[1]; col[out + 2] = groove[2]; col[out + 3] = grooveAlpha;
+      } else {
+        const c = snow;
+        col[out] = c[0]; col[out + 1] = c[1]; col[out + 2] = c[2]; col[out + 3] = v === 1 || v === 4 ? ridge[1] : ridge[0];
+      }
+    }
+  }
+
+  /** 心流极速：整条滑痕染成流光色（雪棱淡金、冰沟亮金） */
   setFever(on) {
-    this.mat.color.setHex(on ? 0xffd54f : 0xa9c9e8);
-    this.mat.opacity = on ? 0.62 : 0.36;
+    if (this.fever === on) return;
+    this.fever = on;
+    for (let i = 0; i < this.n; i++) this.paint(i);
+    if (this.n) this.mesh.geometry.attributes.color.needsUpdate = true;
   }
 
-  /** 清空划痕 */
+  /** 清空滑痕 */
   reset() {
     this.n = 0;
+    this.head = -1e9;
     this.last.set(1e9, 0, 0);
     this.mesh.geometry.setDrawRange(0, 0);
   }
 
   /**
-   * 添加一个采样点
-   * @param {THREE.Vector3} center 猫脚下的位置（地面）
-   * @param {number} yaw 猫的世界朝向（用于计算左右方向）
+   * 添一个采样点
+   * @param {THREE.Vector3} center 滑盆脚下（地面）的位置
+   * @param {number} yaw 滑盆的世界朝向（用来算左右方向）
+   * @param {number} s 这个点的里程
    */
-  push(center, yaw) {
+  push(center, yaw, s) {
     if (center.distanceToSquared(this.last) < 0.16) return;
     this.last.copy(center);
     if (this.n >= this.max) {
-      this.posArr.copyWithin(0, 12);
+      // 满了：把最早的一个点挤掉
+      this.posArr.copyWithin(0, 18);
+      this.colArr.copyWithin(0, 24);
+      this.sAt.copyWithin(0, 1);
       this.n = this.max - 1;
     }
     const rx = Math.cos(yaw), rz = -Math.sin(yaw);
-    const k = this.n * 12;
-    this.posArr[k] = center.x - rx * 0.21;
-    this.posArr[k + 1] = center.y + 0.04;
-    this.posArr[k + 2] = center.z - rz * 0.21;
-    this.posArr[k + 3] = center.x - rx * 0.14;
-    this.posArr[k + 4] = center.y + 0.04;
-    this.posArr[k + 5] = center.z - rz * 0.14;
-    this.posArr[k + 6] = center.x + rx * 0.14;
-    this.posArr[k + 7] = center.y + 0.04;
-    this.posArr[k + 8] = center.z + rz * 0.14;
-    this.posArr[k + 9] = center.x + rx * 0.21;
-    this.posArr[k + 10] = center.y + 0.04;
-    this.posArr[k + 11] = center.z + rz * 0.21;
+    const k = this.n * 18;
+    for (let v = 0; v < 6; v++) {
+      const o = GROOVE[v];
+      this.posArr[k + v * 3] = center.x + rx * o;
+      this.posArr[k + v * 3 + 1] = center.y + GROOVE_LIFT[v];
+      this.posArr[k + v * 3 + 2] = center.z + rz * o;
+    }
+    this.sAt[this.n] = s;
     this.n++;
-    this.mesh.geometry.attributes.position.needsUpdate = true;
-    this.mesh.geometry.setDrawRange(0, Math.max(0, (this.n - 1) * 12));
+    this.head = s;
+    // 刚压出来的那一段每挪一步都重新上色：颜色随着落在身后越来越远，从雪白冻成冰蓝
+    for (let i = this.n - 1; i >= 0 && s - this.sAt[i] < TRAIL.freeze + 2; i--) this.paint(i);
+    const geo = this.mesh.geometry;
+    geo.attributes.position.needsUpdate = true;
+    geo.attributes.color.needsUpdate = true;
+    geo.setDrawRange(0, Math.max(0, (this.n - 1) * 18));
   }
 }

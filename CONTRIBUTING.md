@@ -46,7 +46,7 @@ npm run check:progression
 
 # 4. 无限雪山自检（默认前 240 块约 30 公里，全量 1 1000 约 128 公里）
 node tools/check-levels.mjs 1 100
-node tools/check-levels.mjs --calibrate   # 改了数值后，实测解算缓坡坡度表 PROFILE.grade
+node tools/check-levels.mjs --curve       # 改了数值后，实跑出新的距离曲线 TARGET_CURVE，填回 js/core/levels.js 再跑一遍自检
 ```
 
 ## 4. 版本号与更新日志约定
